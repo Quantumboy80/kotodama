@@ -1,0 +1,52 @@
+<svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="100" height="100" rx="24" fill="#09090b" />
+  <defs>
+    <radialGradient id="body" cx="38%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.35" />
+      <stop offset="48%" stop-color="#27272a" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#09090b" stop-opacity="1" />
+    </radialGradient>
+  </defs>
+  <!-- Back orbital ring -->
+  <path
+    d="M 14 58 C 12 45, 36 37, 64 41 C 82 43, 91 50, 88 57"
+    stroke="#ffffff"
+    stroke-opacity="0.45"
+    stroke-width="3"
+    stroke-linecap="round"
+    fill="none"
+  />
+  <!-- Spirit body -->
+  <path
+    d="M 50 22 C 33 22, 22 36, 22 54 C 22 69, 31 76, 48 76 C 67 76, 78 68, 78 52 C 78 34, 67 22, 50 22 Z"
+    fill="url(#body)"
+    stroke="#ffffff"
+    stroke-opacity="0.9"
+    stroke-width="2.5"
+  />
+  <!-- Highlight -->
+  <path
+    d="M 32 34 C 36 28, 43 26, 49 26"
+    stroke="#ffffff"
+    stroke-opacity="0.75"
+    stroke-width="2.5"
+    stroke-linecap="round"
+    fill="none"
+  />
+  <!-- Eyes -->
+  <rect x="43" y="40" width="5.5" height="11.5" rx="2.75" fill="#ffffff" />
+  <rect x="57" y="40" width="5.5" height="11.5" rx="2.75" fill="#ffffff" />
+  <!-- Front orbital ring -->
+  <path
+    d="M 88 57 C 84 67, 63 73, 38 70 C 20 68, 13 62, 14 58"
+    stroke="#ffffff"
+    stroke-width="3.6"
+    stroke-linecap="round"
+    fill="none"
+  />
+  <!-- Sparkle -->
+  <path
+    d="M 82 13 L 84.3 20.7 L 92 23 L 84.3 25.3 L 82 33 L 79.7 25.3 L 72 23 L 79.7 20.7 Z"
+    fill="#ffffff"
+  />
+</svg>
