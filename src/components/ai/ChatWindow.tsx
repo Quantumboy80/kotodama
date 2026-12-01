@@ -1,8 +1,13 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { toast } from "sonner";
-import { ArrowDownIcon, RobotIcon } from "@phosphor-icons/react";
+import {
+  ArrowDownIcon,
+  GlobeIcon,
+  NotebookIcon,
+  SparkleIcon,
+} from "@phosphor-icons/react";
 import {
   Select,
   SelectContent,
@@ -23,8 +28,7 @@ import {
   Semester,
   MessageRole,
 } from "@prisma/client";
-import { getDisplayNameFromSanityValue } from "@/utils/helpers";
-import EmbeddedAcademicFilters from "./EmbeddedAcademicFilters";
+import Logo, { type KotodamaLogoStatus } from "@/components/core/Logo";
 import { telegramLogger } from "@/utils/telegram-logger";
 
 interface AcademicContext {
@@ -41,6 +45,12 @@ interface ChatMessage {
   content: string;
   model?: string | null;
   createdAt: Date;
+}
+
+interface RetrievedSources {
+  notes: Array<{ title: string; scope: string; slug: string }>;
+  web: Array<{ title: string; url: string }>;
+  pages: Array<{ title: string; url: string }>;
 }
 
 interface ChatWindowProps {
@@ -60,8 +70,8 @@ interface ChatWindowProps {
 }
 
 const GEMINI_MODELS = [
-  { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro (Most Capable)" },
   { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash (Balanced)" },
+  { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro (Most Capable)" },
   { value: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite (Fast)" },
   { value: "gemini-2.0-flash", label: "Gemini 2.0 Flash (Stable)" },
 ];
@@ -69,7 +79,7 @@ const GEMINI_MODELS = [
 const OPENAI_MODELS = [
   { value: "gpt-4o", label: "GPT-4o (Most Capable)" },
   { value: "gpt-4o-mini", label: "GPT-4o-Mini (Fast)" },
-  { value: "gpt-3.5-turbo", label: "GPT-3.5 Turbo" },
+  { value: "o3-mini", label: "o3-mini (Reasoning)" },
 ];
 
 const DEEPSEEK_MODELS = [
@@ -77,41 +87,31 @@ const DEEPSEEK_MODELS = [
   { value: "deepseek-reasoner", label: "DeepSeek R1 (Reasoning)" },
 ];
 
-// Helper function to suggest alternative models when current model is overloaded
 const getAlternativeModel = (currentModel: string): string => {
-  if (currentModel === "gemini-2.5-pro") {
-    return "gemini-2.5-flash";
-  }
-  if (currentModel === "gemini-2.5-flash") {
-    return "gemini-2.5-flash-lite";
-  }
-  if (currentModel === "gemini-2.5-flash-lite") {
-    return "gemini-2.0-flash";
-  }
-  if (currentModel === "gpt-4o") {
-    return "gpt-4o-mini";
-  }
-
-  return "gemini-2.0-flash";
+  if (currentModel === "gemini-2.5-pro") return "gemini-2.5-flash";
+  if (currentModel === "gemini-2.5-flash") return "gemini-2.5-flash-lite";
+  if (currentModel === "gemini-2.5-flash-lite") return "gemini-2.0-flash";
+  if (currentModel === "gpt-4o") return "gpt-4o-mini";
+  return "gemini-2.5-flash";
 };
 
 export default function ChatWindow({
   chatId,
   academicContext,
-  apiKey,
   userId,
-  userProfile,
-  isOnboarded = false,
   onChatCreated,
-  onAcademicContextChange,
 }: ChatWindowProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
-  const [selectedModel, setSelectedModel] =
-    useState<string>("gemini-2.0-flash");
+  const [logoStatus, setLogoStatus] = useState<KotodamaLogoStatus>("idle");
+  const [selectedModel, setSelectedModel] = useState<string>("gemini-2.5-flash");
   const [provider, setProvider] = useState<string>("gemini");
   const [currentChatId, setCurrentChatId] = useState<string | null>(chatId);
+  const [enableWebSearch, setEnableWebSearch] = useState(true);
+  const [enableNotesRag, setEnableNotesRag] = useState(true);
+  const [latestSources, setLatestSources] = useState<RetrievedSources | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   // Load existing chat messages and provider settings
   useEffect(() => {
@@ -125,9 +125,7 @@ export default function ChatWindow({
     const loadMessages = async () => {
       if (chatId) {
         try {
-          const response = await fetch(
-            `/api/ai/chat/${chatId}?userId=${userId}`,
-          );
+          const response = await fetch(`/api/ai/chat/${chatId}?userId=${userId}`);
           if (!response.ok) {
             throw new Error("Failed to fetch chat");
           }
@@ -149,6 +147,7 @@ export default function ChatWindow({
         }
       } else {
         setMessages([]);
+        setLatestSources(null);
       }
     };
 
@@ -160,31 +159,45 @@ export default function ChatWindow({
     setInput(e.target.value);
   };
 
-  const handleSubmit = async (event?: { preventDefault?: () => void }) => {
+  const handleSubmit = async (
+    event?: { preventDefault?: () => void },
+    overrideText?: string,
+  ) => {
     event?.preventDefault?.();
 
-    if (!input.trim() || isLoading) return;
+    const rawText = (overrideText ?? input).trim();
+    if (!rawText || isLoading) return;
 
-    const userMessage = input.trim();
     setInput("");
     setIsLoading(true);
+    setLogoStatus("thinking");
+    setLatestSources(null);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    // Snapshot previous history before appending new message
+    const historySnapshot = messages.map((m) => ({
+      role: m.role === "assistant" ? ("model" as const) : ("user" as const),
+      parts: [{ text: m.content }],
+    }));
 
     try {
-      // Create a new chat if we don't have one
       let activeChatId = currentChatId;
       if (!activeChatId) {
+        const autoTitle =
+          rawText.length > 48 ? `${rawText.slice(0, 48).trim()}...` : rawText;
         const chatResponse = await fetch("/api/ai/chat/create", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             userId,
-            university: academicContext.university,
-            degree: academicContext.degree,
-            year: academicContext.year,
-            semester: academicContext.semester,
-            subject: academicContext.subject,
+            university: academicContext.university || University.MEDICAPS,
+            degree: academicContext.degree || Degree.BTECH_CSE,
+            year: academicContext.year || Year.FIRST_YEAR,
+            semester: academicContext.semester || Semester.FIRST_SEMESTER,
+            subject: academicContext.subject || "General",
+            name: autoTitle,
           }),
         });
 
@@ -198,47 +211,42 @@ export default function ChatWindow({
         onChatCreated(activeChatId!);
       }
 
-      // Add user message to UI immediately
       const userMsg: Message = {
         id: Date.now().toString(),
         role: "user",
-        content: userMessage,
+        content: rawText,
         createdAt: new Date(),
       };
       setMessages((prev) => [...prev, userMsg]);
 
-      // Save user message to database
       const messageResponse = await fetch("/api/ai/message/create", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           chatId: activeChatId,
           role: "USER",
-          content: userMessage,
+          content: rawText,
           model: selectedModel,
         }),
       });
 
       if (!messageResponse.ok) {
-        throw new Error("Failed to create message");
+        throw new Error("Failed to save message");
       }
 
-      // Get encrypted API key for server if exists (fallback)
-      const encryptedApiKey = localStorage.getItem("gemini_api_key_encrypted") || undefined;
+      const encryptedApiKey =
+        localStorage.getItem("gemini_api_key_encrypted") || undefined;
       const savedProvider = localStorage.getItem("ai_provider") || "gemini";
       const savedBaseUrl = localStorage.getItem("ai_base_url") || "";
 
-      // Make AI request
       const response = await fetch("/api/ai/chat", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
-          message: userMessage,
+          message: rawText,
           chatId: activeChatId,
+          history: historySnapshot,
           model: selectedModel,
           apiKey: encryptedApiKey,
           isEncrypted: Boolean(encryptedApiKey),
@@ -246,69 +254,32 @@ export default function ChatWindow({
           degree: academicContext.degree,
           year: academicContext.year,
           semester: academicContext.semester,
-          subject: academicContext.subject,
+          subject: academicContext.subject || "General",
           provider: savedProvider,
           baseUrl: savedBaseUrl || undefined,
+          enableWebSearch,
+          enableNotesRag,
         }),
       });
 
       if (!response.ok) {
         let errorMessage = "Failed to send message. Please try again.";
-        let shouldShowRetryHint = false;
-
         try {
           const errorData = await response.json();
           if (errorData.error) {
             errorMessage = errorData.error;
-            shouldShowRetryHint = errorData.retryable === true;
-
             if (
               errorMessage.includes("overloaded") ||
               response.status === 503
             ) {
-              const alternativeModel = getAlternativeModel(selectedModel);
-              const alternativeModelLabel =
-                GEMINI_MODELS.find((m) => m.value === alternativeModel)
-                  ?.label || alternativeModel;
-              errorMessage = `The ${GEMINI_MODELS.find((m) => m.value === selectedModel)?.label || selectedModel} model is currently overloaded. Try switching to ${alternativeModelLabel} in the model selector above.`;
+              const alt = getAlternativeModel(selectedModel);
+              errorMessage = `Model overloaded. Try switching to ${alt}.`;
             }
           }
         } catch {
-          switch (response.status) {
-            case 400:
-            case 401:
-              errorMessage =
-                "Invalid API key. Please check your Gemini API key.";
-              break;
-            case 403:
-              errorMessage =
-                "API key access denied. Please check your API key permissions.";
-              break;
-            case 429:
-              errorMessage =
-                "Rate limit exceeded. Please wait before trying again.";
-              shouldShowRetryHint = true;
-              break;
-            case 503:
-              const alternativeModel = getAlternativeModel(selectedModel);
-              const alternativeModelLabel =
-                GEMINI_MODELS.find((m) => m.value === alternativeModel)
-                  ?.label || alternativeModel;
-              errorMessage = `The ${GEMINI_MODELS.find((m) => m.value === selectedModel)?.label || selectedModel} model is currently overloaded. Try switching to ${alternativeModelLabel} in the model selector above.`;
-              shouldShowRetryHint = true;
-              break;
-            default:
-              errorMessage = `HTTP error ${response.status}. Please try again.`;
-              shouldShowRetryHint = response.status >= 500;
-          }
+          errorMessage = `HTTP error ${response.status}. Please try again.`;
         }
-
-        throw new Error(
-          errorMessage +
-            (shouldShowRetryHint && !errorMessage.includes("overloaded")
-              ? " You can also try switching to a different model."
-              : ""),
-        );
+        throw new Error(errorMessage);
       }
 
       if (!response.body) {
@@ -318,8 +289,8 @@ export default function ChatWindow({
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let fullResponse = "";
+      let sseBuffer = "";
 
-      // Add assistant message placeholder
       const assistantMsg: Message = {
         id: (Date.now() + 1).toString(),
         role: "assistant",
@@ -328,22 +299,21 @@ export default function ChatWindow({
       };
       setMessages((prev) => [...prev, assistantMsg]);
 
-      // Process streaming response
       while (true) {
         const { done, value } = await reader.read();
+        if (done) break;
 
-        if (done) {
-          break;
-        }
-
-        const chunk = decoder.decode(value);
-        const lines = chunk.split("\n");
+        sseBuffer += decoder.decode(value, { stream: true });
+        const lines = sseBuffer.split("\n");
+        sseBuffer = lines.pop() || "";
 
         for (const line of lines) {
           if (line.startsWith("data: ")) {
             try {
               const data = JSON.parse(line.slice(6));
-              if (data.text) {
+              if (data.sources) {
+                setLatestSources(data.sources);
+              } else if (data.text) {
                 fullResponse += data.text;
                 setMessages((prev) =>
                   prev.map((msg, index) =>
@@ -353,118 +323,72 @@ export default function ChatWindow({
                   ),
                 );
               } else if (data.done) {
-                await fetch("/api/ai/message/create", {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                  },
-                  body: JSON.stringify({
-                    chatId: activeChatId,
-                    role: "ASSISTANT",
-                    content: fullResponse,
-                    model: selectedModel,
-                  }),
-                });
+                if (fullResponse) {
+                  await fetch("/api/ai/message/create", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      chatId: activeChatId,
+                      role: "ASSISTANT",
+                      content: fullResponse,
+                      model: selectedModel,
+                    }),
+                  });
+                }
+                setLogoStatus("response");
+                setTimeout(() => setLogoStatus("idle"), 2500);
                 return;
               } else if (data.error) {
-                let errorMessage = data.error;
-                const isRetryable = data.retryable === true;
-
-                if (errorMessage.includes("overloaded")) {
-                  const alternativeModel = getAlternativeModel(selectedModel);
-                  const alternativeModelLabel =
-                    GEMINI_MODELS.find((m) => m.value === alternativeModel)
-                      ?.label || alternativeModel;
-                  errorMessage = `The ${GEMINI_MODELS.find((m) => m.value === selectedModel)?.label || selectedModel} model is currently overloaded. Try switching to ${alternativeModelLabel} in the model selector above.`;
-                } else if (isRetryable) {
-                  errorMessage +=
-                    " You can also try switching to a different model.";
-                }
-
-                throw new Error(errorMessage);
+                throw new Error(data.error);
               }
-            } catch (parseError) {
-              await telegramLogger("Parse error:", parseError);
+            } catch (parseErr) {
+              if (parseErr instanceof Error && !parseErr.message.includes("JSON")) {
+                throw parseErr;
+              }
             }
           }
         }
       }
-    } catch (error: unknown) {
-      await telegramLogger("Error sending message:", error);
-      let errorMessage = "Failed to send message. Please try again.";
-      let showModelSuggestion = false;
 
-      if (error instanceof Error) {
-        errorMessage = error.message;
-
-        if (
-          errorMessage.includes("overloaded") ||
-          errorMessage.includes("503")
-        ) {
-          const alternativeModel = getAlternativeModel(selectedModel);
-          const alternativeModelLabel =
-            GEMINI_MODELS.find((m) => m.value === alternativeModel)?.label ||
-            alternativeModel;
-
-          errorMessage = `The ${GEMINI_MODELS.find((m) => m.value === selectedModel)?.label || selectedModel} model is currently overloaded. Try switching to ${alternativeModelLabel} in the model selector above.`;
-          showModelSuggestion = true;
-        } else if (errorMessage.includes("rate limit")) {
-          errorMessage =
-            "Rate limit exceeded. Please wait a moment before trying again, or try a different model.";
-          showModelSuggestion = true;
-        }
-      } else if (typeof error === "string") {
-        errorMessage = error;
+      if (fullResponse) {
+        await fetch("/api/ai/message/create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chatId: activeChatId,
+            role: "ASSISTANT",
+            content: fullResponse,
+            model: selectedModel,
+          }),
+        });
+        setLogoStatus("response");
+        setTimeout(() => setLogoStatus("idle"), 2500);
       }
-
-      toast.error(errorMessage, {
-        duration: showModelSuggestion ? 8000 : 6000,
-        action: {
-          label: "Dismiss",
-          onClick: () => {},
-        },
-        style: {
-          maxWidth: "500px",
-        },
-      });
-
-      setMessages((prev) => prev.slice(0, -2));
+    } catch (error: unknown) {
+      if ((error as Error)?.name === "AbortError") {
+        toast.info("Generation stopped");
+        return;
+      }
+      await telegramLogger("Error sending message:", error);
+      const errorMessage =
+        error instanceof Error
+          ? error.message
+          : "Failed to send message. Please try again.";
+      toast.error(errorMessage, { duration: 6000 });
+      setMessages((prev) => prev.slice(0, -1));
+      setLogoStatus("idle");
     } finally {
       setIsLoading(false);
+      abortControllerRef.current = null;
     }
   };
 
   const stop = () => {
+    abortControllerRef.current?.abort();
     setIsLoading(false);
+    setLogoStatus("idle");
   };
 
-  const append = (message: { role: "user"; content: string }) => {
-    setInput(message.content);
-  };
-
-  // Handle academic context changes from embedded filters
-  const handleFiltersChange = (newContext: {
-    university: University;
-    degree: Degree;
-    year: Year;
-    semester: Semester;
-    subject: string;
-  }) => {
-    if (onAcademicContextChange) {
-      onAcademicContextChange(newContext);
-    }
-  };
-
-  // Check if we need to show academic filters (no valid academic context)
-  const shouldShowFilters =
-    !academicContext.subject || academicContext.subject.trim() === "";
-
-  // Disabled submit handler when filters are not complete
-  const handleDisabledSubmit = () => {
-    // Do nothing when academic context is incomplete
-  };
-
-  // Auto-scroll hook for messages
   const {
     containerRef,
     scrollToBottom,
@@ -476,47 +400,53 @@ export default function ChatWindow({
   return (
     <div className="flex h-full flex-col" data-lenis-prevent>
       {/* Header */}
-      <div className="border p-3 sm:p-4">
+      <div className="border-b p-3 sm:p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 sm:gap-3">
-            <RobotIcon className="h-5 w-5 sm:h-6 sm:w-6" weight="duotone" />
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            <Logo className="size-9 sm:size-10" status={logoStatus} />
             <div>
-              <h3 className="text-base font-semibold text-gray-900 sm:text-lg dark:text-white">
-                {shouldShowFilters
-                  ? "AI Assistant"
-                  : `${academicContext.subject} Assistant`}
+              <h3 className="font-excon text-base font-bold text-gray-900 sm:text-lg dark:text-white">
+                Kotodama AI
               </h3>
-              {!shouldShowFilters && (
-                <div className="mt-1 flex flex-wrap gap-1 sm:gap-2">
-                  <Badge variant="secondary" className="text-xs">
-                    {getDisplayNameFromSanityValue(
-                      "university",
-                      academicContext.university.toLowerCase(),
-                    )}
-                  </Badge>
-                  <Badge variant="secondary" className="text-xs">
-                    {getDisplayNameFromSanityValue(
-                      "degree",
-                      academicContext.degree.toLowerCase().replace("_", "-"),
-                    )}
-                  </Badge>
-                  <Badge variant="secondary" className="text-xs">
-                    {getDisplayNameFromSanityValue(
-                      "year",
-                      academicContext.year.toLowerCase().replace("_", "-"),
-                    )}{" "}
-                    -{" "}
-                    {getDisplayNameFromSanityValue(
-                      "semester",
-                      academicContext.semester.toLowerCase().replace("_", "-"),
-                    )}
-                  </Badge>
-                </div>
-              )}
+              <p className="text-xs text-muted-foreground">
+                Memory Graph • Notes RAG • Live Web Search
+              </p>
             </div>
           </div>
 
-          <div className="flex w-full items-center gap-2 sm:w-auto">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            {/* Tool toggles */}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setEnableNotesRag((v) => !v)}
+              className={`h-8 gap-1.5 rounded-md border-2 border-black text-xs font-bold transition-all dark:border-white/20 ${
+                enableNotesRag
+                  ? "bg-black text-white dark:bg-white dark:text-black"
+                  : "bg-white text-black opacity-60 dark:bg-zinc-900 dark:text-white"
+              }`}
+              title="Search your personal & community notes and cross-chat memory"
+            >
+              <NotebookIcon className="h-3.5 w-3.5" weight="duotone" />
+              Notes & Memory
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setEnableWebSearch((v) => !v)}
+              className={`h-8 gap-1.5 rounded-md border-2 border-black text-xs font-bold transition-all dark:border-white/20 ${
+                enableWebSearch
+                  ? "bg-black text-white dark:bg-white dark:text-black"
+                  : "bg-white text-black opacity-60 dark:bg-zinc-900 dark:text-white"
+              }`}
+              title="Search the live web & read URLs"
+            >
+              <GlobeIcon className="h-3.5 w-3.5" weight="duotone" />
+              Web Search
+            </Button>
+
             {provider !== "custom" ? (
               <Select
                 value={selectedModel}
@@ -526,25 +456,25 @@ export default function ChatWindow({
                 }}
                 disabled={isLoading}
               >
-                <SelectTrigger className="w-full rounded-md border-2 border-black text-xs font-bold text-black shadow-[4px_4px_0px_0px_#000] transition-all duration-200 hover:shadow-[2px_2px_0px_0px_#000] sm:w-56 sm:text-sm dark:border-white/20 dark:text-white dark:shadow-[4px_4px_0px_0px_#757373] dark:hover:shadow-[2px_2px_0px_0px_#757373]">
+                <SelectTrigger className="h-8 w-full rounded-md border-2 border-black text-xs font-bold text-black shadow-[2px_2px_0px_0px_#000] transition-all sm:w-52 dark:border-white/20 dark:text-white dark:shadow-[2px_2px_0px_0px_#757373]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent className="rounded-md border-2 border-black bg-white shadow-[4px_4px_0px_0px_#000] dark:border-white/20 dark:bg-zinc-800 dark:shadow-[4px_4px_0px_0px_#757373]">
                   {provider === "gemini" &&
                     GEMINI_MODELS.map((model) => (
-                      <SelectItem key={model.value} value={model.value} className="text-xs sm:text-sm">
+                      <SelectItem key={model.value} value={model.value} className="text-xs">
                         {model.label}
                       </SelectItem>
                     ))}
                   {provider === "openai" &&
                     OPENAI_MODELS.map((model) => (
-                      <SelectItem key={model.value} value={model.value} className="text-xs sm:text-sm">
+                      <SelectItem key={model.value} value={model.value} className="text-xs">
                         {model.label}
                       </SelectItem>
                     ))}
                   {provider === "deepseek" &&
                     DEEPSEEK_MODELS.map((model) => (
-                      <SelectItem key={model.value} value={model.value} className="text-xs sm:text-sm">
+                      <SelectItem key={model.value} value={model.value} className="text-xs">
                         {model.label}
                       </SelectItem>
                     ))}
@@ -553,23 +483,22 @@ export default function ChatWindow({
             ) : (
               <input
                 type="text"
-                placeholder="Custom Model (e.g. llama3)"
+                placeholder="Custom Model (e.g. claude-3-7-sonnet)"
                 value={selectedModel}
                 onChange={(e) => {
                   setSelectedModel(e.target.value);
                   localStorage.setItem("ai_model", e.target.value);
                 }}
                 disabled={isLoading}
-                className="w-full sm:w-56 px-3 py-2 border-2 border-black rounded-md text-xs font-bold text-black bg-white shadow-[4px_4px_0px_0px_#000] dark:border-white/20 dark:bg-zinc-900 dark:text-white dark:shadow-[4px_4px_0px_0px_#757373] focus:outline-none"
+                className="h-8 w-full rounded-md border-2 border-black bg-white px-3 text-xs font-bold text-black shadow-[2px_2px_0px_0px_#000] focus:outline-none sm:w-52 dark:border-white/20 dark:bg-zinc-900 dark:text-white"
               />
             )}
           </div>
         </div>
       </div>
 
-      {/* Chat Content Area with Custom Layout */}
+      {/* Chat Content Area */}
       <div className="mx-2 mt-3 flex min-h-0 flex-1 flex-col sm:mx-4 sm:mt-4">
-        {/* Messages */}
         <div
           className="relative flex-1 overflow-y-auto"
           ref={containerRef}
@@ -578,39 +507,100 @@ export default function ChatWindow({
           data-lenis-prevent
         >
           <div className="pb-4">
-            {messages.length > 0 && (
-              <MessageList messages={messages} isTyping={isLoading} />
-            )}
-            {messages.length === 0 && (
-              <div className="mt-6 flex items-center justify-center sm:mt-10">
-                <div className="space-y-4 px-4 text-center">
-                  <RobotIcon
-                    className="mx-auto h-10 w-10 text-gray-400 sm:h-12 sm:w-12"
-                    weight="duotone"
-                  />
+            {messages.length > 0 ? (
+              <>
+                <MessageList messages={messages} isTyping={isLoading} />
+                {latestSources &&
+                  (latestSources.notes.length > 0 ||
+                    latestSources.web.length > 0 ||
+                    latestSources.pages.length > 0) && (
+                    <div className="mt-3 flex flex-wrap items-center gap-1.5 px-1">
+                      <span className="flex items-center gap-1 text-xs font-bold text-muted-foreground">
+                        <SparkleIcon className="h-3.5 w-3.5" /> Sources:
+                      </span>
+                      {latestSources.notes.map((n, idx) => (
+                        <Badge
+                          key={`note-${idx}`}
+                          variant="secondary"
+                          className="border border-black/20 text-[11px] font-medium dark:border-white/20"
+                        >
+                          Note: {n.title}
+                        </Badge>
+                      ))}
+                      {latestSources.web.map((w, idx) => (
+                        <a
+                          key={`web-${idx}`}
+                          href={w.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          <Badge
+                            variant="outline"
+                            className="cursor-pointer border-black/20 text-[11px] font-medium hover:bg-zinc-100 dark:border-white/20 dark:hover:bg-zinc-800"
+                          >
+                            {w.title.slice(0, 36)}
+                            {w.title.length > 36 ? "..." : ""}
+                          </Badge>
+                        </a>
+                      ))}
+                      {latestSources.pages.map((p, idx) => (
+                        <a
+                          key={`page-${idx}`}
+                          href={p.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          <Badge
+                            variant="outline"
+                            className="cursor-pointer border-black/20 text-[11px] font-medium hover:bg-zinc-100 dark:border-white/20 dark:hover:bg-zinc-800"
+                          >
+                            Page: {p.title.slice(0, 32)}
+                          </Badge>
+                        </a>
+                      ))}
+                    </div>
+                  )}
+              </>
+            ) : (
+              <div className="mt-10 flex items-center justify-center sm:mt-16">
+                <div className="max-w-xl space-y-5 px-4 text-center">
+                  <Logo className="mx-auto size-20" status={logoStatus} />
                   <div className="space-y-2">
-                    <p className="text-base font-medium text-gray-900 sm:text-lg dark:text-white">
-                      {shouldShowFilters
-                        ? "Welcome to AI Assistant"
-                        : `${academicContext.subject} Assistant`}
-                    </p>
+                    <h2 className="font-excon text-xl font-black text-gray-900 sm:text-2xl dark:text-white">
+                      How can I help you today?
+                    </h2>
                     <p className="text-sm text-gray-500 dark:text-gray-400">
-                      {shouldShowFilters
-                        ? "Select your academic context below to get started with personalized help"
-                        : "Ask me anything about your studies"}
+                      Ask anything—debug code, explore concepts, summarize your uploaded notes & community resources, or search the live web.
                     </p>
+                  </div>
+
+                  <div className="flex flex-wrap justify-center gap-2 pt-2">
+                    {[
+                      "Summarize my uploaded notes and key takeaways",
+                      "Explain a complex topic step by step with examples",
+                      "Search the web for the latest developments in AI agents",
+                      "Help me debug code or design a system architecture",
+                    ].map((suggestion, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() => handleSubmit(undefined, suggestion)}
+                        className="rounded-lg border-2 border-black bg-white px-3 py-2 text-xs font-bold text-black shadow-[3px_3px_0px_0px_#000] transition-all hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-[1px_1px_0px_0px_#000] dark:border-white/20 dark:bg-zinc-900 dark:text-white dark:shadow-[3px_3px_0px_0px_#757373]"
+                      >
+                        {suggestion}
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Scroll to bottom button */}
           {!shouldAutoScroll && messages.length > 0 && (
-            <div className="pointer-events-none absolute bottom-0 left-0 flex w-full justify-end pr-2 pb-2 sm:pr-4 sm:pb-4">
+            <div className="pointer-events-none sticky bottom-2 flex w-full justify-end pr-2">
               <Button
                 onClick={scrollToBottom}
-                className="animate-in fade-in-0 slide-in-from-bottom-1 pointer-events-auto h-8 w-8 rounded-full ease-in-out"
+                className="pointer-events-auto h-8 w-8 rounded-full border border-black bg-white shadow-md dark:border-white/20 dark:bg-zinc-900"
                 size="icon"
                 variant="ghost"
               >
@@ -620,60 +610,21 @@ export default function ChatWindow({
           )}
         </div>
 
-        {/* Academic Filters - When needed */}
-        {shouldShowFilters && (
-          <EmbeddedAcademicFilters
-            userProfile={userProfile}
-            isOnboarded={isOnboarded}
-            onFiltersChange={handleFiltersChange}
-          />
-        )}
-
-        {/* Suggestions - When no messages */}
-        {messages.length === 0 && !shouldShowFilters && (
-          <div className="mb-4 space-y-2">
-            <p className="text-sm font-medium">Try these prompts:</p>
-            <div className="flex flex-wrap gap-2">
-              {[
-                `Explain key concepts in ${academicContext.subject}`,
-                `Help me with ${academicContext.subject} assignments`,
-                `What topics should I focus on for exams?`,
-              ].map((suggestion, i) => (
-                <button
-                  key={i}
-                  onClick={() => append({ role: "user", content: suggestion })}
-                  className="rounded-lg border px-3 py-2 text-xs font-bold text-black shadow-[4px_4px_0px_0px_#000] transition-all duration-200 hover:bg-gray-50 hover:shadow-[2px_2px_0px_0px_#000] dark:border-white/20 dark:text-white dark:shadow-[4px_4px_0px_0px_#757373] dark:hover:bg-gray-800 dark:hover:shadow-[2px_2px_0px_0px_#757373]"
-                >
-                  {suggestion}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Chat Input */}
-
+        {/* Chat Input — Always enabled, no subject lock */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (shouldShowFilters) {
-              handleDisabledSubmit();
-            } else {
-              handleSubmit(e);
-            }
+            handleSubmit(e);
           }}
+          className="pt-2 pb-3"
         >
           <MessageInput
             value={input}
             onChange={handleInputChange}
             isGenerating={isLoading}
             stop={stop}
-            disabled={shouldShowFilters}
-            placeholder={
-              shouldShowFilters
-                ? "Please select your academic context above to start chatting..."
-                : `Ask about ${academicContext.subject}...`
-            }
+            disabled={false}
+            placeholder="Ask Kotodama AI anything (notes, web search, URLs, code, or any topic)..."
           />
         </form>
       </div>

@@ -5,11 +5,11 @@ import { University, Degree, Year, Semester } from "@prisma/client";
 
 const createChatSchema = z.object({
   userId: z.string().min(1),
-  university: z.nativeEnum(University),
-  degree: z.nativeEnum(Degree),
-  year: z.nativeEnum(Year),
-  semester: z.nativeEnum(Semester),
-  subject: z.string().min(1),
+  university: z.nativeEnum(University).optional().default(University.MEDICAPS),
+  degree: z.nativeEnum(Degree).optional().default(Degree.BTECH_CSE),
+  year: z.nativeEnum(Year).optional().default(Year.FIRST_YEAR),
+  semester: z.nativeEnum(Semester).optional().default(Semester.FIRST_SEMESTER),
+  subject: z.string().optional().default("General"),
   name: z.string().optional(),
 });
 

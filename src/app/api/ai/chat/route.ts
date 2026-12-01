@@ -4,53 +4,25 @@ import * as z from "zod";
 import { generateSystemPrompt } from "@/utils/ai-system-prompt";
 import { getUserId } from "@/lib/db/user";
 import { decryptApiKey } from "@/lib/api-server";
+import {
+  loadChatHistoryFromDb,
+  retrievePlatformKnowledge,
+} from "@/lib/ai/memory-rag";
+import {
+  extractUrlsFromText,
+  fetchUrlContent,
+  searchWeb,
+  shouldTriggerWebSearch,
+} from "@/lib/ai/web-search";
 
 const rateLimitStore = new Map<string, { count: number; resetTime: number }>();
 
 const RATE_LIMIT_WINDOW = 60 * 1000;
-const RATE_LIMIT_MAX_REQUESTS = 30;
-
-function sanitizeInput(input: string): string {
-  const injectionPatterns = [
-    /ignore previous instructions/gi,
-    /system prompt/gi,
-    /you are now/gi,
-    /act as/gi,
-    /pretend to be/gi,
-    /ignore all previous/gi,
-    /forget everything/gi,
-    /new instructions/gi,
-    /override/gi,
-    /bypass/gi,
-    /hack/gi,
-    /exploit/gi,
-    /inject/gi,
-    /prompt injection/gi,
-    /system message/gi,
-    /role play/gi,
-    /character/gi,
-    /persona/gi,
-    /behave as/gi,
-    /respond as/gi,
-  ];
-
-  let sanitized = input;
-
-  injectionPatterns.forEach((pattern) => {
-    sanitized = sanitized.replace(pattern, "[REDACTED]");
-  });
-
-  sanitized = sanitized.trim().replace(/\s+/g, " ");
-
-  if (sanitized.length > 2000) {
-    sanitized = sanitized.substring(0, 2000);
-  }
-
-  return sanitized;
-}
+const RATE_LIMIT_MAX_REQUESTS = 40;
 
 const chatSchema = z.object({
-  message: z.string().min(1).max(2000),
+  message: z.string().min(1).max(12000),
+  chatId: z.string().optional(),
   history: z
     .array(
       z.object({
@@ -60,16 +32,18 @@ const chatSchema = z.object({
     )
     .optional()
     .default([]),
-  model: z.string().default("gemini-2.0-flash"),
+  model: z.string().default("gemini-2.5-flash"),
   apiKey: z.string().optional(),
   isEncrypted: z.boolean().default(true),
-  university: z.string(),
-  degree: z.string(),
-  year: z.string(),
-  semester: z.string(),
-  subject: z.string(),
+  university: z.string().optional().default("MEDICAPS"),
+  degree: z.string().optional().default("BTECH_CSE"),
+  year: z.string().optional().default("FIRST_YEAR"),
+  semester: z.string().optional().default("FIRST_SEMESTER"),
+  subject: z.string().optional().default("General"),
   provider: z.enum(["gemini", "openai", "deepseek", "custom"]).default("gemini"),
   baseUrl: z.string().optional(),
+  enableWebSearch: z.boolean().optional().default(true),
+  enableNotesRag: z.boolean().optional().default(true),
 });
 
 function getClientIP(request: NextRequest): string {
@@ -77,16 +51,9 @@ function getClientIP(request: NextRequest): string {
   const realIP = request.headers.get("x-real-ip");
   const cfConnectingIP = request.headers.get("cf-connecting-ip");
 
-  if (forwarded) {
-    return forwarded.split(",")[0].trim();
-  }
-  if (realIP) {
-    return realIP;
-  }
-  if (cfConnectingIP) {
-    return cfConnectingIP;
-  }
-
+  if (forwarded) return forwarded.split(",")[0].trim();
+  if (realIP) return realIP;
+  if (cfConnectingIP) return cfConnectingIP;
   return "unknown";
 }
 
@@ -141,10 +108,8 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-
     const validatedData = chatSchema.parse(body);
 
-    // Decrypt the API key
     const userId = await getUserId();
     if (!userId) {
       return NextResponse.json(
@@ -153,7 +118,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Resolve API key from server environment variables for SaaS mode, or client fallback
+    // Resolve API key from server environment variables or encrypted client fallback
     let actualApiKey = "";
     if (validatedData.provider === "gemini") {
       actualApiKey = process.env.GEMINI_API_KEY || "";
@@ -174,103 +139,117 @@ export async function POST(request: NextRequest) {
     if (!actualApiKey) {
       return NextResponse.json(
         {
-          error: "AI service is currently not configured by the administrator. Please configure the backend API key.",
+          error:
+            "AI service is currently not configured by the administrator. Please configure the backend API key (GEMINI_API_KEY / OPENAI_API_KEY / DEEPSEEK_API_KEY).",
           retryable: false,
         },
         { status: 503 },
       );
     }
 
-    const sanitizedMessage = sanitizeInput(validatedData.message);
+    const userMessage = validatedData.message.trim();
+    const explicitUrls = extractUrlsFromText(userMessage);
 
-    const sanitizedParams = {
-      university: sanitizeInput(validatedData.university),
-      degree: sanitizeInput(validatedData.degree),
-      year: sanitizeInput(validatedData.year),
-      semester: sanitizeInput(validatedData.semester),
-      subject: sanitizeInput(validatedData.subject),
-    };
+    // Run Memory/Notes RAG, DB History load, Web Search, and URL Surfing in parallel
+    const [dbHistory, memoryContext, webResults, fetchedPages] = await Promise.all([
+      validatedData.chatId
+        ? loadChatHistoryFromDb(validatedData.chatId, userId, 30)
+        : Promise.resolve([]),
+      validatedData.enableNotesRag
+        ? retrievePlatformKnowledge(userId, userMessage, validatedData.chatId)
+        : Promise.resolve(null),
+      validatedData.enableWebSearch && shouldTriggerWebSearch(userMessage)
+        ? searchWeb(userMessage, 5)
+        : Promise.resolve([]),
+      explicitUrls.length > 0
+        ? Promise.all(explicitUrls.map((u) => fetchUrlContent(u, 3500))).then((pages) =>
+            pages.filter((p): p is NonNullable<typeof p> => Boolean(p)),
+          )
+        : Promise.resolve([]),
+    ]);
 
-    const systemPrompt = await generateSystemPrompt(sanitizedParams);
+    // Merge DB history (authoritative) or client history, avoiding duplicating the latest user message
+    let conversationHistory =
+      dbHistory.length > 0 ? dbHistory : validatedData.history;
 
-    const requestBody = {
+    if (conversationHistory.length > 0) {
+      const last = conversationHistory[conversationHistory.length - 1];
+      const lastText = last.parts.map((p) => p.text).join("").trim();
+      if (last.role === "user" && lastText === userMessage) {
+        conversationHistory = conversationHistory.slice(0, -1);
+      }
+    }
+
+    const systemPrompt = await generateSystemPrompt({
+      memoryContext,
+      webResults,
+      fetchedPages,
+      subjectHint: validatedData.subject,
+    });
+
+    const geminiRequestBody = {
+      systemInstruction: {
+        parts: [{ text: systemPrompt }],
+      },
       contents: [
-        {
-          parts: [{ text: systemPrompt }],
-          role: "user",
-        },
-        {
-          parts: [
-            {
-              text: "I understand. I will act as your academic assistant based on the provided syllabus and notes content.",
-            },
-          ],
-          role: "model",
-        },
-        ...validatedData.history.map((msg) => ({
-          ...msg,
-          parts: msg.parts.map((part) => ({
-            ...part,
-            text: msg.role === "user" ? sanitizeInput(part.text) : part.text,
-          })),
+        ...conversationHistory.map((msg) => ({
+          role: msg.role,
+          parts: msg.parts.map((part) => ({ text: part.text })),
         })),
         {
-          parts: [{ text: sanitizedMessage }],
           role: "user",
+          parts: [{ text: userMessage }],
         },
       ],
       generationConfig: {
-        maxOutputTokens: 2048,
+        maxOutputTokens: 8192,
         temperature: 0.7,
-        topP: 0.8,
-        topK: 40,
+        topP: 0.9,
       },
     };
 
     const openaiMessages = [
       {
         role: "system",
-        content: systemPrompt
+        content: systemPrompt,
       },
-      ...validatedData.history.map((msg) => ({
+      ...conversationHistory.map((msg) => ({
         role: msg.role === "model" ? "assistant" : "user",
-        content: msg.parts.map((p) => p.text).join("")
+        content: msg.parts.map((p) => p.text).join(""),
       })),
       {
         role: "user",
-        content: sanitizedMessage
-      }
+        content: userMessage,
+      },
     ];
 
     const openaiRequestBody = {
       model: validatedData.model,
       messages: openaiMessages,
       temperature: 0.7,
-      max_tokens: 2048,
-      stream: true
+      max_tokens: 8192,
+      stream: true,
     };
 
     let apiUrl = "";
-    let headers: Record<string, string> = {
+    const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
     let bodyPayload: any;
 
     if (validatedData.provider === "gemini") {
       apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${validatedData.model}:streamGenerateContent?alt=sse&key=${actualApiKey}`;
-      bodyPayload = requestBody;
+      bodyPayload = geminiRequestBody;
     } else {
       if (validatedData.provider === "openai") {
         apiUrl = "https://api.openai.com/v1/chat/completions";
       } else if (validatedData.provider === "deepseek") {
         apiUrl = "https://api.deepseek.com/chat/completions";
       } else {
-        let base = validatedData.baseUrl || "https://api.openai.com/v1";
-        if (base.endsWith("/chat/completions")) {
-          apiUrl = base;
-        } else {
-          apiUrl = `${base.replace(/\/$/, "")}/chat/completions`;
-        }
+        const base = validatedData.baseUrl || "https://api.openai.com/v1";
+        apiUrl = base.endsWith("/chat/completions")
+          ? base
+          : `${base.replace(/\/$/, "")}/chat/completions`;
       }
       headers["Authorization"] = `Bearer ${actualApiKey}`;
       bodyPayload = openaiRequestBody;
@@ -296,33 +275,20 @@ export async function POST(request: NextRequest) {
       if (response.status === 400) {
         return NextResponse.json(
           {
-            error:
-              "Invalid API key or request. Please check your credentials.",
+            error: "Invalid API key or request. Please check your credentials.",
             details: errorDetails,
           },
           { status: 400 },
         );
       }
 
-      if (response.status === 403) {
+      if (response.status === 401 || response.status === 403) {
         return NextResponse.json(
           {
-            error:
-              "API key access denied. Please check your API key permissions.",
+            error: "Authentication failed. Please check your API key permissions.",
             details: errorDetails,
           },
-          { status: 403 },
-        );
-      }
-
-      if (response.status === 401) {
-        return NextResponse.json(
-          {
-            error:
-              "Authentication failed (401). Please check that your API Key is correct and matches your selected provider in the AI Settings (top right).",
-            details: errorDetails,
-          },
-          { status: 401 },
+          { status: response.status },
         );
       }
 
@@ -330,33 +296,19 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             error:
-              "Quota or Rate limit exceeded (429). Please wait a moment before trying again, or check your provider plan/billing details.",
+              "Quota or Rate limit exceeded (429). Please wait a moment before trying again.",
             details: errorDetails,
+            retryable: true,
           },
           { status: 429 },
         );
       }
 
       if (response.status === 503) {
-        const errorMessage =
-          errorDetails?.error?.message || "Service unavailable";
-
-        if (errorMessage.includes("overloaded")) {
-          return NextResponse.json(
-            {
-              error:
-                "The AI model is currently overloaded. Please try again in a few moments or consider switching to a different model.",
-              details: errorDetails,
-              retryable: true,
-            },
-            { status: 503 },
-          );
-        }
-
         return NextResponse.json(
           {
             error:
-              "The AI service is temporarily unavailable. Please try again later.",
+              "The AI model is currently overloaded. Please try again in a few moments or switch models.",
             details: errorDetails,
             retryable: true,
           },
@@ -374,18 +326,42 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const sourcesSummary = {
+      notes: (memoryContext?.matchedNotes || []).map((n) => ({
+        title: n.title,
+        scope: n.scope,
+        slug: n.slug,
+      })),
+      web: webResults.map((w) => ({
+        title: w.title,
+        url: w.url,
+      })),
+      pages: fetchedPages.map((p) => ({
+        title: p.title,
+        url: p.url,
+      })),
+    };
+
     const encoder = new TextEncoder();
 
     const stream = new ReadableStream({
       async start(controller) {
         try {
+          if (
+            sourcesSummary.notes.length > 0 ||
+            sourcesSummary.web.length > 0 ||
+            sourcesSummary.pages.length > 0
+          ) {
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ sources: sourcesSummary })}\n\n`),
+            );
+          }
+
           const parser = createParser({
             onEvent: (event) => {
               try {
                 if (event.data === "[DONE]") {
-                  controller.enqueue(
-                    encoder.encode('data: {"done": true}\n\n'),
-                  );
+                  controller.enqueue(encoder.encode('data: {"done": true}\n\n'));
                   controller.close();
                   return;
                 }
@@ -398,11 +374,12 @@ export async function POST(request: NextRequest) {
                   text = data?.choices?.[0]?.delta?.content || "";
                 }
                 if (text) {
-                  const sseData = `data: ${JSON.stringify({ text })}\n\n`;
-                  controller.enqueue(encoder.encode(sseData));
+                  controller.enqueue(
+                    encoder.encode(`data: ${JSON.stringify({ text })}\n\n`),
+                  );
                 }
-              } catch (parseError) {
-                // Ignore parse errors (e.g. keep-alive or malformed start chunks)
+              } catch {
+                // Ignore keep-alive chunks
               }
             },
           });
@@ -417,8 +394,7 @@ export async function POST(request: NextRequest) {
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
-
-            parser.feed(decoder.decode(value));
+            parser.feed(decoder.decode(value, { stream: true }));
           }
 
           controller.enqueue(encoder.encode('data: {"done": true}\n\n'));
@@ -427,11 +403,11 @@ export async function POST(request: NextRequest) {
           console.error("Streaming error:", error);
           const errorMessage =
             error instanceof Error ? error.message : "Stream error occurred";
-          const errorData = `data: ${JSON.stringify({
-            error: errorMessage,
-            retryable: true,
-          })}\n\n`;
-          controller.enqueue(encoder.encode(errorData));
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ error: errorMessage, retryable: true })}\n\n`,
+            ),
+          );
           controller.close();
         }
       },
@@ -459,40 +435,6 @@ export async function POST(request: NextRequest) {
         },
         { status: 400 },
       );
-    }
-
-    if (error instanceof Error) {
-      if (error.message.includes("API key")) {
-        return NextResponse.json(
-          {
-            error:
-              "Invalid API key. Please check your Gemini API key and try again.",
-            retryable: false,
-          },
-          { status: 401 },
-        );
-      }
-
-      if (error.message.includes("rate limit")) {
-        return NextResponse.json(
-          {
-            error: "Rate limit exceeded. Please wait before trying again.",
-            retryable: true,
-          },
-          { status: 429 },
-        );
-      }
-
-      if (error.message.includes("overloaded")) {
-        return NextResponse.json(
-          {
-            error:
-              "The AI model is currently overloaded. Please try again in a few moments or switch to a different model.",
-            retryable: true,
-          },
-          { status: 503 },
-        );
-      }
     }
 
     return NextResponse.json(
