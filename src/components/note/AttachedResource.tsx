@@ -20,6 +20,16 @@ function getGoogleDriveEmbedUrl(url: string): string | null {
   return null;
 }
 
+function isPdfUrl(url: string): boolean {
+  const lower = url.toLowerCase();
+  return (
+    lower.includes(".pdf") ||
+    lower.includes("utfs.io") ||
+    lower.includes("ufs.sh") ||
+    lower.startsWith("/uploads/")
+  );
+}
+
 export default function AttachedResource({ url }: AttachedResourceProps) {
   if (!url) return null;
 
@@ -94,33 +104,60 @@ export default function AttachedResource({ url }: AttachedResourceProps) {
     );
   }
 
-  // Default PDF Document
+  if (isPdfUrl(url)) {
+    return (
+      <div className="mb-8 p-5 border-2 border-black bg-emerald-50 rounded-xl shadow-[4px_4px_0px_0px_#000] dark:bg-emerald-950/20 dark:border-white/20">
+        <div className="flex items-center justify-between flex-wrap gap-3 mb-4 font-satoshi">
+          <div className="flex items-center gap-2">
+            <div className="bg-red-500 text-white p-2 rounded-lg border border-black shadow-[2px_2px_0px_0px_#000]">
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+              </svg>
+            </div>
+            <div>
+              <h4 className="font-bold text-black dark:text-white">Attached Study Resource</h4>
+              <p className="text-xs text-black/50 dark:text-white/50 font-bold">Original PDF Document</p>
+            </div>
+          </div>
+          <a href={url} target="_blank" rel="noopener noreferrer" className="no-underline">
+            <button className="bg-black hover:bg-zinc-800 text-white font-bold py-2 px-4 rounded-lg border border-black transition-all text-sm shadow-[2px_2px_0px_0px_#fff] cursor-pointer">
+              Open PDF in New Tab
+            </button>
+          </a>
+        </div>
+        <div className="w-full h-[600px] border-2 border-black rounded-lg overflow-hidden bg-white shadow-[4px_4px_0px_0px_#000] dark:border-white/10">
+          <iframe
+            src={`${url}#toolbar=0`}
+            className="w-full h-full"
+            title="Attached Note PDF Document"
+          />
+        </div>
+      </div>
+    );
+  }
+
+  // Generic external link (websites that block iframe embedding)
   return (
-    <div className="mb-8 p-5 border-2 border-black bg-emerald-50 rounded-xl shadow-[4px_4px_0px_0px_#000] dark:bg-emerald-950/20 dark:border-white/20">
-      <div className="flex items-center justify-between flex-wrap gap-3 mb-4 font-satoshi">
-        <div className="flex items-center gap-2">
-          <div className="bg-red-500 text-white p-2 rounded-lg border border-black shadow-[2px_2px_0px_0px_#000]">
+    <div className="mb-8 p-5 border-2 border-black bg-amber-50 rounded-xl shadow-[4px_4px_0px_0px_#000] dark:bg-amber-950/20 dark:border-white/20">
+      <div className="flex items-center justify-between flex-wrap gap-3 font-satoshi">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <div className="bg-amber-500 text-black p-2 rounded-lg border border-black shadow-[2px_2px_0px_0px_#000] shrink-0">
             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
             </svg>
           </div>
-          <div>
-            <h4 className="font-bold text-black dark:text-white">Attached Study Resource</h4>
-            <p className="text-xs text-black/50 dark:text-white/50 font-bold">Original PDF Document</p>
+          <div className="min-w-0 flex-1">
+            <h4 className="font-bold text-black dark:text-white">Attached External Resource</h4>
+            <p className="text-xs text-black/60 dark:text-white/60 font-bold truncate">
+              {url}
+            </p>
           </div>
         </div>
-        <a href={url} target="_blank" rel="noopener noreferrer" className="no-underline">
+        <a href={url} target="_blank" rel="noopener noreferrer" className="no-underline shrink-0">
           <button className="bg-black hover:bg-zinc-800 text-white font-bold py-2 px-4 rounded-lg border border-black transition-all text-sm shadow-[2px_2px_0px_0px_#fff] cursor-pointer">
-            Open PDF in New Tab
+            Open Resource in New Tab
           </button>
         </a>
-      </div>
-      <div className="w-full h-[600px] border-2 border-black rounded-lg overflow-hidden bg-white shadow-[4px_4px_0px_0px_#000] dark:border-white/10">
-        <iframe
-          src={`${url}#toolbar=0`}
-          className="w-full h-full"
-          title="Attached Note PDF Document"
-        />
       </div>
     </div>
   );
