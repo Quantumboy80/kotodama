@@ -124,16 +124,20 @@ function ChatSidebar({
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
-                  <Badge
-                    variant={isSelected ? "outline" : "secondary"}
-                    className={cn(
-                      "shrink-0 text-xs",
-                      isSelected &&
-                        "border-primary-foreground/20 text-primary-foreground",
-                    )}
-                  >
-                    {chat.subject}
-                  </Badge>
+                  {chat.subject && chat.subject !== "General" ? (
+                    <Badge
+                      variant={isSelected ? "outline" : "secondary"}
+                      className={cn(
+                        "shrink-0 text-xs",
+                        isSelected &&
+                          "border-primary-foreground/20 text-primary-foreground",
+                      )}
+                    >
+                      {chat.subject}
+                    </Badge>
+                  ) : (
+                    <span />
+                  )}
                   <span
                     className={cn(
                       "shrink-0 text-xs",

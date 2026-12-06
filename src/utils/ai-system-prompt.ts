@@ -1,22 +1,51 @@
 import type { MemoryGraphContext } from "@/lib/ai/memory-rag";
 import type { FetchedPage, WebSearchResult } from "@/lib/ai/web-search";
 
+export type AIMode =
+  | "instant"
+  | "thinking"
+  | "deep-research"
+  | "guided-learning"
+  | "canvas";
+
 export interface UnifiedSystemPromptParams {
   memoryContext?: MemoryGraphContext | null;
   webResults?: WebSearchResult[];
   fetchedPages?: FetchedPage[];
   subjectHint?: string;
+  mode?: AIMode;
 }
+
+const MODE_INSTRUCTIONS: Record<AIMode, string> = {
+  instant: "Provide clear, direct, accurate, and well-structured answers quickly.",
+  thinking:
+    "Think carefully step-by-step. Break down complex reasoning, verify edge cases, and present a thorough, well-reasoned answer.",
+  "deep-research":
+    "Act as a Deep Research analyst. Synthesize all retrieved platform notes, web search results, and fetched pages into a comprehensive, well-structured report with clear headings, key findings, comparisons, and inline citations.",
+  "guided-learning":
+    "Act as a Socratic tutor (Guided Learning). Explain concepts clearly with intuition and analogies, break problems into manageable steps, and end with a helpful check-for-understanding question or next step.",
+  canvas:
+    "Focus on producing clean, complete, production-ready documents, essays, or code artifacts formatted cleanly in Markdown.",
+};
 
 export async function generateSystemPrompt(
   params: UnifiedSystemPromptParams = {},
 ): Promise<string> {
-  const { memoryContext, webResults = [], fetchedPages = [], subjectHint } = params;
+  const {
+    memoryContext,
+    webResults = [],
+    fetchedPages = [],
+    subjectHint,
+    mode = "instant",
+  } = params;
 
   const sections: string[] = [];
 
   sections.push(`You are **Kotodama AI**, an advanced, general-purpose AI assistant and study companion.
 You operate with the intelligence, clarity, reasoning depth, and helpfulness of frontier AI assistants (like ChatGPT, Claude, and Gemini). You can help with ANY topic—programming, math, science, research, writing, brainstorming, everyday questions, and university coursework.
+
+## RESPONSE MODE: ${mode.toUpperCase()}
+${MODE_INSTRUCTIONS[mode]}
 
 ## CORE CAPABILITIES & BEHAVIOR
 1. **Full Context & Memory:** Use the entire conversation history provided in this session AND the user's cross-session memory graph below to maintain continuity across turns. Never forget what the user said earlier in the conversation.

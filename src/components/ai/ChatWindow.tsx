@@ -4,20 +4,24 @@ import React, { useState, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import {
   ArrowDownIcon,
+  ArrowUpIcon,
+  BookOpenIcon,
+  BrainIcon,
+  CodeIcon,
+  FileTextIcon,
   GlobeIcon,
+  GraduationCapIcon,
+  MicrophoneIcon,
   NotebookIcon,
+  PaperclipIcon,
+  PlusIcon,
   SparkleIcon,
+  SquareIcon,
+  TelescopeIcon,
+  XIcon,
 } from "@phosphor-icons/react";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { MessageInput } from "@/components/ui/message-input";
 import { MessageList } from "@/components/ui/message-list";
 import { useAutoScroll } from "@/hooks/use-auto-scroll";
 import type { Message } from "@/components/ui/chat-message";
@@ -29,6 +33,7 @@ import {
   MessageRole,
 } from "@prisma/client";
 import Logo, { type KotodamaLogoStatus } from "@/components/core/Logo";
+import type { AIMode } from "@/utils/ai-system-prompt";
 import { telegramLogger } from "@/utils/telegram-logger";
 
 interface AcademicContext {
@@ -53,6 +58,11 @@ interface RetrievedSources {
   pages: Array<{ title: string; url: string }>;
 }
 
+interface AttachedFile {
+  name: string;
+  content: string;
+}
+
 interface ChatWindowProps {
   chatId: string | null;
   academicContext: AcademicContext;
@@ -69,30 +79,12 @@ interface ChatWindowProps {
   onAcademicContextChange?: (context: AcademicContext) => void;
 }
 
-const GEMINI_MODELS = [
-  { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash (Balanced)" },
-  { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro (Most Capable)" },
-  { value: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite (Fast)" },
-  { value: "gemini-flash-latest", label: "Gemini Flash Latest" },
-];
-
-const OPENAI_MODELS = [
-  { value: "gpt-4o", label: "GPT-4o (Most Capable)" },
-  { value: "gpt-4o-mini", label: "GPT-4o-Mini (Fast)" },
-  { value: "o3-mini", label: "o3-mini (Reasoning)" },
-];
-
-const DEEPSEEK_MODELS = [
-  { value: "deepseek-chat", label: "DeepSeek V3 (Chat)" },
-  { value: "deepseek-reasoner", label: "DeepSeek R1 (Reasoning)" },
-];
-
-const getAlternativeModel = (currentModel: string): string => {
-  if (currentModel === "gemini-2.5-pro") return "gemini-2.5-flash";
-  if (currentModel === "gemini-2.5-flash") return "gemini-2.5-flash-lite";
-  if (currentModel === "gemini-2.5-flash-lite") return "gemini-2.0-flash";
-  if (currentModel === "gpt-4o") return "gpt-4o-mini";
-  return "gemini-2.5-flash";
+const MODE_LABELS: Record<AIMode, string> = {
+  instant: "Instant",
+  thinking: "Thinking",
+  "deep-research": "Deep Research",
+  "guided-learning": "Guided Learning",
+  canvas: "Canvas",
 };
 
 export default function ChatWindow({
@@ -105,31 +97,38 @@ export default function ChatWindow({
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [logoStatus, setLogoStatus] = useState<KotodamaLogoStatus>("idle");
-  const [selectedModel, setSelectedModel] = useState<string>("gemini-2.5-flash");
-  const [provider, setProvider] = useState<string>("gemini");
   const [currentChatId, setCurrentChatId] = useState<string | null>(chatId);
+  const [mode, setMode] = useState<AIMode>("instant");
   const [enableWebSearch, setEnableWebSearch] = useState(true);
   const [enableNotesRag, setEnableNotesRag] = useState(true);
-  const [latestSources, setLatestSources] = useState<RetrievedSources | null>(null);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [attachedFile, setAttachedFile] = useState<AttachedFile | null>(null);
+  const [isListening, setIsListening] = useState(false);
+  const [latestSources, setLatestSources] = useState<RetrievedSources | null>(
+    null,
+  );
+
   const abortControllerRef = useRef<AbortController | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const plusMenuRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Load existing chat messages and provider settings
+  // Close + menu on outside click
   useEffect(() => {
-    const savedProvider = localStorage.getItem("ai_provider") || "gemini";
-    setProvider(savedProvider);
-    const savedModel = localStorage.getItem("ai_model");
-    if (savedModel) {
+    const handleClickOutside = (e: MouseEvent) => {
       if (
-        savedProvider === "gemini" &&
-        !GEMINI_MODELS.some((m) => m.value === savedModel)
+        plusMenuRef.current &&
+        !plusMenuRef.current.contains(e.target as Node)
       ) {
-        setSelectedModel("gemini-2.5-flash");
-        localStorage.setItem("ai_model", "gemini-2.5-flash");
-      } else {
-        setSelectedModel(savedModel);
+        setPlusMenuOpen(false);
       }
-    }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
 
+  // Load existing chat messages
+  useEffect(() => {
     const loadMessages = async () => {
       if (chatId) {
         try {
@@ -163,20 +162,95 @@ export default function ChatWindow({
     setCurrentChatId(chatId);
   }, [chatId, userId]);
 
-  const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setInput(e.target.value);
+  // Auto-resize textarea
+  useEffect(() => {
+    if (!textareaRef.current) return;
+    textareaRef.current.style.height = "auto";
+    textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
+  }, [input]);
+
+  const handleFileAttach = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = "";
+    setPlusMenuOpen(false);
+
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("Please attach files under 5 MB.");
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      // Check if mostly readable text
+      const cleaned = text.replace(/[^\x20-\x7E\r\n\t]/g, " ").trim();
+      setAttachedFile({
+        name: file.name,
+        content: cleaned.slice(0, 25000) || `Attached file: ${file.name} (${Math.round(file.size / 1024)} KB)`,
+      });
+      toast.success(`Attached ${file.name}`);
+    } catch {
+      toast.error("Could not read file.");
+    }
+  };
+
+  const toggleVoiceInput = () => {
+    const SpeechRecognition =
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      toast.error("Voice input is not supported in this browser.");
+      return;
+    }
+
+    if (isListening) {
+      setIsListening(false);
+      return;
+    }
+
+    try {
+      const recognition = new SpeechRecognition();
+      recognition.lang = "en-US";
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+
+      setIsListening(true);
+      recognition.onresult = (event: any) => {
+        const transcript = event.results?.[0]?.[0]?.transcript || "";
+        if (transcript) {
+          setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
+        }
+        setIsListening(false);
+      };
+      recognition.onerror = () => {
+        setIsListening(false);
+      };
+      recognition.onend = () => {
+        setIsListening(false);
+      };
+      recognition.start();
+    } catch {
+      setIsListening(false);
+    }
   };
 
   const handleSubmit = async (
     event?: { preventDefault?: () => void },
     overrideText?: string,
+    overrideMode?: AIMode,
   ) => {
     event?.preventDefault?.();
 
     const rawText = (overrideText ?? input).trim();
     if (!rawText || isLoading) return;
 
+    const activeMode = overrideMode ?? mode;
+    const filePayload = attachedFile;
+
     setInput("");
+    setAttachedFile(null);
+    setPlusMenuOpen(false);
     setIsLoading(true);
     setLogoStatus("thinking");
     setLatestSources(null);
@@ -184,7 +258,6 @@ export default function ChatWindow({
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    // Snapshot previous history before appending new message
     const historySnapshot = messages.map((m) => ({
       role: m.role === "assistant" ? ("model" as const) : ("user" as const),
       parts: [{ text: m.content }],
@@ -219,10 +292,14 @@ export default function ChatWindow({
         onChatCreated(activeChatId!);
       }
 
+      const displayContent = filePayload
+        ? `📎 ${filePayload.name}\n\n${rawText}`
+        : rawText;
+
       const userMsg: Message = {
         id: Date.now().toString(),
         role: "user",
-        content: rawText,
+        content: displayContent,
         createdAt: new Date(),
       };
       setMessages((prev) => [...prev, userMsg]);
@@ -233,8 +310,8 @@ export default function ChatWindow({
         body: JSON.stringify({
           chatId: activeChatId,
           role: "USER",
-          content: rawText,
-          model: selectedModel,
+          content: displayContent,
+          model: "auto",
         }),
       });
 
@@ -244,8 +321,9 @@ export default function ChatWindow({
 
       const encryptedApiKey =
         localStorage.getItem("gemini_api_key_encrypted") || undefined;
-      const savedProvider = localStorage.getItem("ai_provider") || "gemini";
+      const savedProvider = localStorage.getItem("ai_provider") || "auto";
       const savedBaseUrl = localStorage.getItem("ai_base_url") || "";
+      const savedModel = localStorage.getItem("ai_model") || undefined;
 
       const response = await fetch("/api/ai/chat", {
         method: "POST",
@@ -255,7 +333,7 @@ export default function ChatWindow({
           message: rawText,
           chatId: activeChatId,
           history: historySnapshot,
-          model: selectedModel,
+          model: savedProvider === "custom" ? savedModel : undefined,
           apiKey: encryptedApiKey,
           isEncrypted: Boolean(encryptedApiKey),
           university: academicContext.university,
@@ -263,10 +341,12 @@ export default function ChatWindow({
           year: academicContext.year,
           semester: academicContext.semester,
           subject: academicContext.subject || "General",
-          provider: savedProvider,
+          provider: savedProvider === "custom" ? "custom" : "auto",
           baseUrl: savedBaseUrl || undefined,
           enableWebSearch,
           enableNotesRag,
+          mode: activeMode,
+          attachmentContext: filePayload?.content,
         }),
       });
 
@@ -274,16 +354,7 @@ export default function ChatWindow({
         let errorMessage = "Failed to send message. Please try again.";
         try {
           const errorData = await response.json();
-          if (errorData.error) {
-            errorMessage = errorData.error;
-            if (
-              errorMessage.includes("overloaded") ||
-              response.status === 503
-            ) {
-              const alt = getAlternativeModel(selectedModel);
-              errorMessage = `Model overloaded. Try switching to ${alt}.`;
-            }
-          }
+          if (errorData.error) errorMessage = errorData.error;
         } catch {
           errorMessage = `HTTP error ${response.status}. Please try again.`;
         }
@@ -339,7 +410,7 @@ export default function ChatWindow({
                       chatId: activeChatId,
                       role: "ASSISTANT",
                       content: fullResponse,
-                      model: selectedModel,
+                      model: "auto",
                     }),
                   });
                 }
@@ -350,7 +421,10 @@ export default function ChatWindow({
                 throw new Error(data.error);
               }
             } catch (parseErr) {
-              if (parseErr instanceof Error && !parseErr.message.includes("JSON")) {
+              if (
+                parseErr instanceof Error &&
+                !parseErr.message.includes("JSON")
+              ) {
                 throw parseErr;
               }
             }
@@ -366,7 +440,7 @@ export default function ChatWindow({
             chatId: activeChatId,
             role: "ASSISTANT",
             content: fullResponse,
-            model: selectedModel,
+            model: "auto",
           }),
         });
         setLogoStatus("response");
@@ -405,237 +479,479 @@ export default function ChatWindow({
     handleTouchStart,
   } = useAutoScroll([messages]);
 
-  return (
-    <div className="flex h-full flex-col" data-lenis-prevent>
-      {/* Header */}
-      <div className="border-b p-3 sm:p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 sm:gap-3">
-            <Logo className="size-9 sm:size-10" status={logoStatus} />
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      handleSubmit();
+    }
+  };
+
+  const renderComposer = (centered = false) => (
+    <div ref={plusMenuRef} className={`relative w-full ${centered ? "max-w-2xl mx-auto" : "max-w-3xl mx-auto"}`}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".txt,.md,.csv,.json,.js,.ts,.tsx,.jsx,.py,.java,.cpp,.c,.html,.css,.pdf"
+        className="hidden"
+        onChange={handleFileAttach}
+      />
+
+      {/* + Tools Popover Menu (ChatGPT / Gemini style) */}
+      {plusMenuOpen && (
+        <div
+          className={`absolute left-0 z-50 w-72 rounded-2xl border border-black/15 bg-white p-1.5 shadow-2xl dark:border-white/15 dark:bg-zinc-900 ${
+            centered ? "top-full mt-2" : "bottom-full mb-2"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <PaperclipIcon className="h-4 w-4 shrink-0 text-zinc-600 dark:text-zinc-300" />
             <div>
-              <h3 className="font-excon text-base font-bold text-gray-900 sm:text-lg dark:text-white">
-                Kotodama AI
-              </h3>
-              <p className="text-xs text-muted-foreground">
-                Memory Graph • Notes RAG • Live Web Search
-              </p>
+              <div className="font-semibold text-black dark:text-white">
+                Add files &amp; notes
+              </div>
+              <div className="text-xs text-muted-foreground">
+                Upload code, text, or study docs
+              </div>
             </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setEnableNotesRag((v) => !v);
+              setPlusMenuOpen(false);
+            }}
+            className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-sm transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <div className="flex items-center gap-3">
+              <NotebookIcon className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <div>
+                <div className="font-semibold text-black dark:text-white">
+                  Notes &amp; Memory
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  Personal, community &amp; graph memory
+                </div>
+              </div>
+            </div>
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                enableNotesRag ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-700"
+              }`}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setEnableWebSearch((v) => !v);
+              setPlusMenuOpen(false);
+            }}
+            className="flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-sm transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <div className="flex items-center gap-3">
+              <GlobeIcon className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+              <div>
+                <div className="font-semibold text-black dark:text-white">
+                  Web search
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  Find real-time info &amp; read URLs
+                </div>
+              </div>
+            </div>
+            <span
+              className={`h-2.5 w-2.5 rounded-full ${
+                enableWebSearch ? "bg-blue-500" : "bg-zinc-300 dark:bg-zinc-700"
+              }`}
+            />
+          </button>
+
+          <div className="my-1 border-t border-black/10 dark:border-white/10" />
+
+          <button
+            type="button"
+            onClick={() => {
+              setMode("deep-research");
+              setEnableWebSearch(true);
+              setPlusMenuOpen(false);
+            }}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <TelescopeIcon className="h-4 w-4 shrink-0 text-sky-500" />
+            <div>
+              <div className="font-semibold text-black dark:text-white">
+                Deep research
+              </div>
+              <div className="text-xs text-muted-foreground">
+                Multi-source detailed report
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMode("thinking");
+              setPlusMenuOpen(false);
+            }}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <BrainIcon className="h-4 w-4 shrink-0 text-purple-500" />
+            <div>
+              <div className="font-semibold text-black dark:text-white">
+                Thinking
+              </div>
+              <div className="text-xs text-muted-foreground">
+                Step-by-step reasoning for hard problems
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMode("guided-learning");
+              setPlusMenuOpen(false);
+            }}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <GraduationCapIcon className="h-4 w-4 shrink-0 text-amber-500" />
+            <div>
+              <div className="font-semibold text-black dark:text-white">
+                Guided learning
+              </div>
+              <div className="text-xs text-muted-foreground">
+                Interactive tutor &amp; intuition builder
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMode("canvas");
+              setPlusMenuOpen(false);
+            }}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <CodeIcon className="h-4 w-4 shrink-0 text-zinc-500" />
+            <div>
+              <div className="font-semibold text-black dark:text-white">
+                Canvas &amp; Code
+              </div>
+              <div className="text-xs text-muted-foreground">
+                Clean docs, essays, and production code
+              </div>
+            </div>
+          </button>
+        </div>
+      )}
+
+      {/* Main Composer Card */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleSubmit(e);
+        }}
+        className="rounded-3xl border border-black/15 bg-zinc-50 p-3 shadow-lg transition-all focus-within:border-black/40 dark:border-white/15 dark:bg-zinc-900/95 dark:focus-within:border-white/30"
+      >
+        {attachedFile && (
+          <div className="mb-2 flex items-center justify-between rounded-xl border border-black/10 bg-white px-3 py-1.5 text-xs dark:border-white/10 dark:bg-zinc-800">
+            <span className="flex items-center gap-2 font-medium text-black dark:text-white truncate">
+              <FileTextIcon className="h-4 w-4 shrink-0 text-emerald-500" />
+              {attachedFile.name}
+            </span>
+            <button
+              type="button"
+              onClick={() => setAttachedFile(null)}
+              className="ml-2 text-zinc-400 hover:text-black dark:hover:text-white"
+            >
+              <XIcon className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        <textarea
+          ref={textareaRef}
+          rows={1}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder="Ask anything, paste a link, or reference your notes..."
+          className="w-full resize-none bg-transparent px-2 py-1.5 text-sm text-black placeholder:text-zinc-500 focus:outline-none sm:text-base dark:text-white dark:placeholder:text-zinc-400"
+        />
+
+        <div className="mt-2 flex items-center justify-between gap-2">
+          {/* Left: + button + active tool pills */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPlusMenuOpen((v) => !v)}
+              title="Tools, files & connectors"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-black/15 bg-white text-black transition-colors hover:bg-zinc-100 dark:border-white/15 dark:bg-zinc-800 dark:text-white dark:hover:bg-zinc-700"
+            >
+              <PlusIcon className="h-4 w-4" weight="bold" />
+            </button>
+
+            {mode !== "instant" && (
+              <button
+                type="button"
+                onClick={() => setMode("instant")}
+                className="flex h-7 items-center gap-1 rounded-full border border-black/15 bg-black px-2.5 text-xs font-semibold text-white dark:border-white/20 dark:bg-white dark:text-black"
+                title="Click to reset to Instant mode"
+              >
+                {MODE_LABELS[mode]}
+                <XIcon className="h-3 w-3" />
+              </button>
+            )}
+
+            {enableWebSearch && (
+              <span className="hidden items-center gap-1 rounded-full bg-zinc-200/70 px-2.5 py-1 text-[11px] font-medium text-zinc-700 sm:inline-flex dark:bg-zinc-800 dark:text-zinc-300">
+                <GlobeIcon className="h-3 w-3" /> Web
+              </span>
+            )}
+            {enableNotesRag && (
+              <span className="hidden items-center gap-1 rounded-full bg-zinc-200/70 px-2.5 py-1 text-[11px] font-medium text-zinc-700 sm:inline-flex dark:bg-zinc-800 dark:text-zinc-300">
+                <NotebookIcon className="h-3 w-3" /> Notes
+              </span>
+            )}
           </div>
 
-          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-            {/* Tool toggles */}
-            <Button
+          {/* Right: Mode toggle, Mic, Send/Stop */}
+          <div className="flex items-center gap-1.5">
+            <button
               type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setEnableNotesRag((v) => !v)}
-              className={`h-8 gap-1.5 rounded-md border-2 border-black text-xs font-bold transition-all dark:border-white/20 ${
-                enableNotesRag
+              onClick={() =>
+                setMode((m) => (m === "thinking" ? "instant" : "thinking"))
+              }
+              className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
+                mode === "thinking"
                   ? "bg-black text-white dark:bg-white dark:text-black"
-                  : "bg-white text-black opacity-60 dark:bg-zinc-900 dark:text-white"
+                  : "text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-zinc-800"
               }`}
-              title="Search your personal & community notes and cross-chat memory"
+              title="Toggle Instant vs Thinking reasoning"
             >
-              <NotebookIcon className="h-3.5 w-3.5" weight="duotone" />
-              Notes & Memory
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setEnableWebSearch((v) => !v)}
-              className={`h-8 gap-1.5 rounded-md border-2 border-black text-xs font-bold transition-all dark:border-white/20 ${
-                enableWebSearch
-                  ? "bg-black text-white dark:bg-white dark:text-black"
-                  : "bg-white text-black opacity-60 dark:bg-zinc-900 dark:text-white"
-              }`}
-              title="Search the live web & read URLs"
-            >
-              <GlobeIcon className="h-3.5 w-3.5" weight="duotone" />
-              Web Search
-            </Button>
+              <BrainIcon className="h-3.5 w-3.5" weight="duotone" />
+              <span className="hidden sm:inline">
+                {mode === "thinking" ? "Thinking" : "Instant"}
+              </span>
+            </button>
 
-            {provider !== "custom" ? (
-              <Select
-                value={selectedModel}
-                onValueChange={(val) => {
-                  setSelectedModel(val);
-                  localStorage.setItem("ai_model", val);
-                }}
-                disabled={isLoading}
+            <button
+              type="button"
+              onClick={toggleVoiceInput}
+              title="Voice input"
+              className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                isListening
+                  ? "bg-red-500 text-white animate-pulse"
+                  : "text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              }`}
+            >
+              <MicrophoneIcon className="h-4 w-4" weight="duotone" />
+            </button>
+
+            {isLoading ? (
+              <button
+                type="button"
+                onClick={stop}
+                title="Stop generating"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-black text-white transition-transform hover:scale-105 dark:bg-white dark:text-black"
               >
-                <SelectTrigger className="h-8 w-full rounded-md border-2 border-black text-xs font-bold text-black shadow-[2px_2px_0px_0px_#000] transition-all sm:w-52 dark:border-white/20 dark:text-white dark:shadow-[2px_2px_0px_0px_#757373]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="rounded-md border-2 border-black bg-white shadow-[4px_4px_0px_0px_#000] dark:border-white/20 dark:bg-zinc-800 dark:shadow-[4px_4px_0px_0px_#757373]">
-                  {provider === "gemini" &&
-                    GEMINI_MODELS.map((model) => (
-                      <SelectItem key={model.value} value={model.value} className="text-xs">
-                        {model.label}
-                      </SelectItem>
-                    ))}
-                  {provider === "openai" &&
-                    OPENAI_MODELS.map((model) => (
-                      <SelectItem key={model.value} value={model.value} className="text-xs">
-                        {model.label}
-                      </SelectItem>
-                    ))}
-                  {provider === "deepseek" &&
-                    DEEPSEEK_MODELS.map((model) => (
-                      <SelectItem key={model.value} value={model.value} className="text-xs">
-                        {model.label}
-                      </SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
+                <SquareIcon className="h-3.5 w-3.5" weight="fill" />
+              </button>
             ) : (
-              <input
-                type="text"
-                placeholder="Custom Model (e.g. claude-3-7-sonnet)"
-                value={selectedModel}
-                onChange={(e) => {
-                  setSelectedModel(e.target.value);
-                  localStorage.setItem("ai_model", e.target.value);
-                }}
-                disabled={isLoading}
-                className="h-8 w-full rounded-md border-2 border-black bg-white px-3 text-xs font-bold text-black shadow-[2px_2px_0px_0px_#000] focus:outline-none sm:w-52 dark:border-white/20 dark:bg-zinc-900 dark:text-white"
-              />
+              <button
+                type="submit"
+                disabled={!input.trim()}
+                title="Send message"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-black text-white transition-all hover:scale-105 disabled:opacity-30 dark:bg-white dark:text-black"
+              >
+                <ArrowUpIcon className="h-4 w-4" weight="bold" />
+              </button>
             )}
           </div>
         </div>
+      </form>
+    </div>
+  );
+
+  return (
+    <div className="flex h-full flex-col" data-lenis-prevent>
+      {/* Minimal Top Bar */}
+      <div className="flex items-center justify-between border-b border-black/10 px-4 py-2.5 dark:border-white/10">
+        <div className="flex items-center gap-2.5">
+          <Logo className="size-8" status={logoStatus} />
+          <span className="font-excon text-sm font-bold text-black sm:text-base dark:text-white">
+            Kotodama
+          </span>
+        </div>
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span className="hidden sm:inline">Memory • Notes RAG • Web</span>
+        </div>
       </div>
 
-      {/* Chat Content Area */}
-      <div className="mx-2 mt-3 flex min-h-0 flex-1 flex-col sm:mx-4 sm:mt-4">
-        <div
-          className="relative flex-1 overflow-y-auto"
-          ref={containerRef}
-          onScroll={handleScroll}
-          onTouchStart={handleTouchStart}
-          data-lenis-prevent
-        >
-          <div className="pb-4">
-            {messages.length > 0 ? (
-              <>
-                <MessageList messages={messages} isTyping={isLoading} />
-                {latestSources &&
-                  (latestSources.notes.length > 0 ||
-                    latestSources.web.length > 0 ||
-                    latestSources.pages.length > 0) && (
-                    <div className="mt-3 flex flex-wrap items-center gap-1.5 px-1">
-                      <span className="flex items-center gap-1 text-xs font-bold text-muted-foreground">
-                        <SparkleIcon className="h-3.5 w-3.5" /> Sources:
-                      </span>
-                      {latestSources.notes.map((n, idx) => (
-                        <Badge
-                          key={`note-${idx}`}
-                          variant="secondary"
-                          className="border border-black/20 text-[11px] font-medium dark:border-white/20"
-                        >
-                          Note: {n.title}
-                        </Badge>
-                      ))}
-                      {latestSources.web.map((w, idx) => (
-                        <a
-                          key={`web-${idx}`}
-                          href={w.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          <Badge
-                            variant="outline"
-                            className="cursor-pointer border-black/20 text-[11px] font-medium hover:bg-zinc-100 dark:border-white/20 dark:hover:bg-zinc-800"
-                          >
-                            {w.title.slice(0, 36)}
-                            {w.title.length > 36 ? "..." : ""}
-                          </Badge>
-                        </a>
-                      ))}
-                      {latestSources.pages.map((p, idx) => (
-                        <a
-                          key={`page-${idx}`}
-                          href={p.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          <Badge
-                            variant="outline"
-                            className="cursor-pointer border-black/20 text-[11px] font-medium hover:bg-zinc-100 dark:border-white/20 dark:hover:bg-zinc-800"
-                          >
-                            Page: {p.title.slice(0, 32)}
-                          </Badge>
-                        </a>
-                      ))}
-                    </div>
-                  )}
-              </>
-            ) : (
-              <div className="mt-10 flex items-center justify-center sm:mt-16">
-                <div className="max-w-xl space-y-5 px-4 text-center">
-                  <Logo className="mx-auto size-20" status={logoStatus} />
-                  <div className="space-y-2">
-                    <h2 className="font-excon text-xl font-black text-gray-900 sm:text-2xl dark:text-white">
-                      How can I help you today?
-                    </h2>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">
-                      Ask anything—debug code, explore concepts, summarize your uploaded notes & community resources, or search the live web.
-                    </p>
-                  </div>
+      {/* Main Area */}
+      {messages.length === 0 ? (
+        /* Centered Welcome + Composer (ChatGPT / Kimi / Gemini style) */
+        <div className="flex flex-1 flex-col items-center justify-center px-4 pb-12">
+          <div className="w-full max-w-2xl space-y-6 text-center">
+            <div className="space-y-3">
+              <Logo className="mx-auto size-16" status={logoStatus} />
+              <h1 className="font-excon text-2xl font-bold tracking-tight text-black sm:text-3xl dark:text-white">
+                Ready when you are.
+              </h1>
+            </div>
 
-                  <div className="flex flex-wrap justify-center gap-2 pt-2">
-                    {[
-                      "Summarize my uploaded notes and key takeaways",
-                      "Explain a complex topic step by step with examples",
-                      "Search the web for the latest developments in AI agents",
-                      "Help me debug code or design a system architecture",
-                    ].map((suggestion, i) => (
-                      <button
-                        key={i}
-                        type="button"
-                        onClick={() => handleSubmit(undefined, suggestion)}
-                        className="rounded-lg border-2 border-black bg-white px-3 py-2 text-xs font-bold text-black shadow-[3px_3px_0px_0px_#000] transition-all hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-[1px_1px_0px_0px_#000] dark:border-white/20 dark:bg-zinc-900 dark:text-white dark:shadow-[3px_3px_0px_0px_#757373]"
+            {renderComposer(true)}
+
+            {/* Quick Action Pills (Kimi style) */}
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {[
+                {
+                  label: "Deep Research",
+                  icon: TelescopeIcon,
+                  action: () => {
+                    setMode("deep-research");
+                    setEnableWebSearch(true);
+                    textareaRef.current?.focus();
+                  },
+                },
+                {
+                  label: "Summarize My Notes",
+                  icon: NotebookIcon,
+                  action: () =>
+                    handleSubmit(
+                      undefined,
+                      "Summarize the notes and resources I have uploaded on Kotodama.",
+                    ),
+                },
+                {
+                  label: "Guided Learning",
+                  icon: GraduationCapIcon,
+                  action: () => {
+                    setMode("guided-learning");
+                    textareaRef.current?.focus();
+                  },
+                },
+                {
+                  label: "Code & Debug",
+                  icon: CodeIcon,
+                  action: () => {
+                    setMode("canvas");
+                    textareaRef.current?.focus();
+                  },
+                },
+                {
+                  label: "Quiz Me",
+                  icon: BookOpenIcon,
+                  action: () =>
+                    handleSubmit(
+                      undefined,
+                      "Create a 5-question practice quiz based on my notes or recent study topics.",
+                    ),
+                },
+              ].map((pill) => {
+                const Icon = pill.icon;
+                return (
+                  <button
+                    key={pill.label}
+                    type="button"
+                    onClick={pill.action}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-black/15 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    <Icon className="h-3.5 w-3.5" weight="duotone" />
+                    {pill.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Active Conversation */
+        <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col px-3 sm:px-6">
+          <div
+            className="relative flex-1 overflow-y-auto py-4"
+            ref={containerRef}
+            onScroll={handleScroll}
+            onTouchStart={handleTouchStart}
+            data-lenis-prevent
+          >
+            <MessageList messages={messages} isTyping={isLoading} />
+
+            {latestSources &&
+              (latestSources.notes.length > 0 ||
+                latestSources.web.length > 0 ||
+                latestSources.pages.length > 0) && (
+                <div className="mt-4 flex flex-wrap items-center gap-1.5 px-1">
+                  <span className="flex items-center gap-1 text-xs font-semibold text-muted-foreground">
+                    <SparkleIcon className="h-3.5 w-3.5" /> Sources:
+                  </span>
+                  {latestSources.notes.map((n, idx) => (
+                    <Badge
+                      key={`note-${idx}`}
+                      variant="secondary"
+                      className="border border-black/15 text-[11px] font-medium dark:border-white/15"
+                    >
+                      Note: {n.title}
+                    </Badge>
+                  ))}
+                  {latestSources.web.map((w, idx) => (
+                    <a
+                      key={`web-${idx}`}
+                      href={w.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <Badge
+                        variant="outline"
+                        className="cursor-pointer border-black/15 text-[11px] font-medium hover:bg-zinc-100 dark:border-white/15 dark:hover:bg-zinc-800"
                       >
-                        {suggestion}
-                      </button>
-                    ))}
-                  </div>
+                        {w.title.slice(0, 36)}
+                        {w.title.length > 36 ? "..." : ""}
+                      </Badge>
+                    </a>
+                  ))}
+                  {latestSources.pages.map((p, idx) => (
+                    <a
+                      key={`page-${idx}`}
+                      href={p.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <Badge
+                        variant="outline"
+                        className="cursor-pointer border-black/15 text-[11px] font-medium hover:bg-zinc-100 dark:border-white/15 dark:hover:bg-zinc-800"
+                      >
+                        Page: {p.title.slice(0, 32)}
+                      </Badge>
+                    </a>
+                  ))}
                 </div>
+              )}
+
+            {!shouldAutoScroll && (
+              <div className="pointer-events-none sticky bottom-2 flex w-full justify-end pr-2">
+                <Button
+                  onClick={scrollToBottom}
+                  className="pointer-events-auto h-8 w-8 rounded-full border border-black/20 bg-white shadow-md dark:border-white/20 dark:bg-zinc-900"
+                  size="icon"
+                  variant="ghost"
+                >
+                  <ArrowDownIcon className="h-4 w-4" weight="duotone" />
+                </Button>
               </div>
             )}
           </div>
 
-          {!shouldAutoScroll && messages.length > 0 && (
-            <div className="pointer-events-none sticky bottom-2 flex w-full justify-end pr-2">
-              <Button
-                onClick={scrollToBottom}
-                className="pointer-events-auto h-8 w-8 rounded-full border border-black bg-white shadow-md dark:border-white/20 dark:bg-zinc-900"
-                size="icon"
-                variant="ghost"
-              >
-                <ArrowDownIcon className="h-4 w-4" weight="duotone" />
-              </Button>
-            </div>
-          )}
+          <div className="pt-2 pb-4">{renderComposer(false)}</div>
         </div>
-
-        {/* Chat Input — Always enabled, no subject lock */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleSubmit(e);
-          }}
-          className="pt-2 pb-3"
-        >
-          <MessageInput
-            value={input}
-            onChange={handleInputChange}
-            isGenerating={isLoading}
-            stop={stop}
-            disabled={false}
-            placeholder="Ask Kotodama AI anything (notes, web search, URLs, code, or any topic)..."
-          />
-        </form>
-      </div>
+      )}
     </div>
   );
 }

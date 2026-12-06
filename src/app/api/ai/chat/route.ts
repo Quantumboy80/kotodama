@@ -21,7 +21,7 @@ const RATE_LIMIT_WINDOW = 60 * 1000;
 const RATE_LIMIT_MAX_REQUESTS = 40;
 
 const chatSchema = z.object({
-  message: z.string().min(1).max(12000),
+  message: z.string().min(1).max(20000),
   chatId: z.string().optional(),
   history: z
     .array(
@@ -32,7 +32,7 @@ const chatSchema = z.object({
     )
     .optional()
     .default([]),
-  model: z.string().default("gemini-2.5-flash"),
+  model: z.string().optional(),
   apiKey: z.string().optional(),
   isEncrypted: z.boolean().default(true),
   university: z.string().optional().default("MEDICAPS"),
@@ -40,10 +40,15 @@ const chatSchema = z.object({
   year: z.string().optional().default("FIRST_YEAR"),
   semester: z.string().optional().default("FIRST_SEMESTER"),
   subject: z.string().optional().default("General"),
-  provider: z.enum(["gemini", "openai", "deepseek", "custom"]).default("gemini"),
+  provider: z.enum(["auto", "gemini", "openai", "deepseek", "custom"]).default("auto"),
   baseUrl: z.string().optional(),
   enableWebSearch: z.boolean().optional().default(true),
   enableNotesRag: z.boolean().optional().default(true),
+  mode: z
+    .enum(["instant", "thinking", "deep-research", "guided-learning", "canvas"])
+    .optional()
+    .default("instant"),
+  attachmentContext: z.string().max(30000).optional(),
 });
 
 function getClientIP(request: NextRequest): string {
@@ -85,6 +90,116 @@ function checkRateLimit(clientIP: string): {
   };
 }
 
+function resolveProviderAndKey(
+  requestedProvider: string,
+  encryptedClientKey: string | undefined,
+  userId: string,
+): { provider: "gemini" | "openai" | "deepseek" | "custom"; apiKey: string } {
+  const envGemini = process.env.GEMINI_API_KEY?.trim() || "";
+  const envOpenai = process.env.OPENAI_API_KEY?.trim() || "";
+  const envDeepseek = process.env.DEEPSEEK_API_KEY?.trim() || "";
+
+  if (requestedProvider === "auto") {
+    if (envGemini) return { provider: "gemini", apiKey: envGemini };
+    if (envOpenai) return { provider: "openai", apiKey: envOpenai };
+    if (envDeepseek) return { provider: "deepseek", apiKey: envDeepseek };
+  } else if (requestedProvider === "gemini" && envGemini) {
+    return { provider: "gemini", apiKey: envGemini };
+  } else if (requestedProvider === "openai" && envOpenai) {
+    return { provider: "openai", apiKey: envOpenai };
+  } else if (requestedProvider === "deepseek" && envDeepseek) {
+    return { provider: "deepseek", apiKey: envDeepseek };
+  }
+
+  // Fallback to any available server key
+  if (envGemini) return { provider: "gemini", apiKey: envGemini };
+  if (envOpenai) return { provider: "openai", apiKey: envOpenai };
+  if (envDeepseek) return { provider: "deepseek", apiKey: envDeepseek };
+
+  // Client encrypted key fallback
+  if (encryptedClientKey) {
+    try {
+      const decrypted = decryptApiKey(encryptedClientKey, userId);
+      if (decrypted) {
+        const p =
+          requestedProvider === "auto"
+            ? "gemini"
+            : (requestedProvider as "gemini" | "openai" | "deepseek" | "custom");
+        return { provider: p, apiKey: decrypted };
+      }
+    } catch {
+      // Ignore decryption errors
+    }
+  }
+
+  return { provider: "gemini", apiKey: "" };
+}
+
+async function discoverGeminiCandidates(
+  apiKey: string,
+  excludeModels: Set<string>,
+  preferHighReasoning: boolean,
+): Promise<string[]> {
+  const staticFallbacks = preferHighReasoning
+    ? [
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-flash-latest",
+        "gemini-pro-latest",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
+      ]
+    : [
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3-flash-preview",
+        "gemini-flash-latest",
+        "gemini-2.5-flash-lite",
+      ];
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
+      { signal: AbortSignal.timeout(5000) },
+    );
+    if (!res.ok) {
+      return staticFallbacks.filter((m) => !excludeModels.has(m));
+    }
+    const data = await res.json();
+    const discovered: string[] = (data?.models || [])
+      .filter(
+        (m: any) =>
+          Array.isArray(m.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes("generateContent"),
+      )
+      .map((m: any) => String(m.name || "").replace(/^models\//, ""))
+      .filter(
+        (name: string) =>
+          name.includes("gemini") &&
+          !name.includes("embedding") &&
+          !name.includes("imagen") &&
+          !name.includes("tts") &&
+          !name.includes("audio") &&
+          !excludeModels.has(name),
+      );
+
+    // Prioritize known good models, then sort remaining by version descending
+    const merged = Array.from(
+      new Set([
+        ...staticFallbacks.filter((m) => discovered.includes(m) && !excludeModels.has(m)),
+        ...discovered.sort((a, b) => b.localeCompare(a)),
+      ]),
+    );
+
+    return merged.length > 0
+      ? merged
+      : staticFallbacks.filter((m) => !excludeModels.has(m));
+  } catch {
+    return staticFallbacks.filter((m) => !excludeModels.has(m));
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const clientIP = getClientIP(request);
@@ -118,29 +233,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Resolve API key from server environment variables or encrypted client fallback
-    let actualApiKey = "";
-    if (validatedData.provider === "gemini") {
-      actualApiKey = process.env.GEMINI_API_KEY || "";
-    } else if (validatedData.provider === "openai") {
-      actualApiKey = process.env.OPENAI_API_KEY || "";
-    } else if (validatedData.provider === "deepseek") {
-      actualApiKey = process.env.DEEPSEEK_API_KEY || "";
-    }
-
-    if (!actualApiKey && validatedData.apiKey) {
-      try {
-        actualApiKey = decryptApiKey(validatedData.apiKey, userId);
-      } catch {
-        // Ignore fallback decryption failure
-      }
-    }
+    const { provider, apiKey: actualApiKey } = resolveProviderAndKey(
+      validatedData.provider,
+      validatedData.apiKey,
+      userId,
+    );
 
     if (!actualApiKey) {
       return NextResponse.json(
         {
           error:
-            "AI service is currently not configured by the administrator. Please configure the backend API key (GEMINI_API_KEY / OPENAI_API_KEY / DEEPSEEK_API_KEY).",
+            "AI service is not configured yet. Please add GEMINI_API_KEY (or OPENAI_API_KEY / DEEPSEEK_API_KEY) in Vercel Environment Variables.",
           retryable: false,
         },
         { status: 503 },
@@ -148,9 +251,16 @@ export async function POST(request: NextRequest) {
     }
 
     const userMessage = validatedData.message.trim();
-    const explicitUrls = extractUrlsFromText(userMessage);
+    const fullUserPrompt = validatedData.attachmentContext
+      ? `${userMessage}\n\n[Attached File Content]\n${validatedData.attachmentContext}`
+      : userMessage;
 
-    // Run Memory/Notes RAG, DB History load, Web Search, and URL Surfing in parallel
+    const explicitUrls = extractUrlsFromText(userMessage);
+    const webResultLimit = validatedData.mode === "deep-research" ? 8 : 5;
+    const runWebSearch =
+      (validatedData.enableWebSearch || validatedData.mode === "deep-research") &&
+      shouldTriggerWebSearch(userMessage);
+
     const [dbHistory, memoryContext, webResults, fetchedPages] = await Promise.all([
       validatedData.chatId
         ? loadChatHistoryFromDb(validatedData.chatId, userId, 30)
@@ -158,9 +268,7 @@ export async function POST(request: NextRequest) {
       validatedData.enableNotesRag
         ? retrievePlatformKnowledge(userId, userMessage, validatedData.chatId)
         : Promise.resolve(null),
-      validatedData.enableWebSearch && shouldTriggerWebSearch(userMessage)
-        ? searchWeb(userMessage, 5)
-        : Promise.resolve([]),
+      runWebSearch ? searchWeb(userMessage, webResultLimit) : Promise.resolve([]),
       explicitUrls.length > 0
         ? Promise.all(explicitUrls.map((u) => fetchUrlContent(u, 3500))).then((pages) =>
             pages.filter((p): p is NonNullable<typeof p> => Boolean(p)),
@@ -168,7 +276,6 @@ export async function POST(request: NextRequest) {
         : Promise.resolve([]),
     ]);
 
-    // Merge DB history (authoritative) or client history, avoiding duplicating the latest user message
     let conversationHistory =
       dbHistory.length > 0 ? dbHistory : validatedData.history;
 
@@ -185,123 +292,114 @@ export async function POST(request: NextRequest) {
       webResults,
       fetchedPages,
       subjectHint: validatedData.subject,
+      mode: validatedData.mode,
     });
 
-    const geminiRequestBody = {
-      systemInstruction: {
-        parts: [{ text: systemPrompt }],
-      },
-      contents: [
-        ...conversationHistory.map((msg) => ({
-          role: msg.role,
-          parts: msg.parts.map((part) => ({ text: part.text })),
-        })),
-        {
-          role: "user",
-          parts: [{ text: userMessage }],
+    const preferHighReasoning =
+      validatedData.mode === "thinking" || validatedData.mode === "deep-research";
+
+    let response: Response;
+
+    if (provider === "gemini") {
+      const geminiRequestBody = {
+        systemInstruction: {
+          parts: [{ text: systemPrompt }],
         },
-      ],
-      generationConfig: {
-        maxOutputTokens: 8192,
-        temperature: 0.7,
-        topP: 0.9,
-      },
-    };
+        contents: [
+          ...conversationHistory.map((msg) => ({
+            role: msg.role,
+            parts: msg.parts.map((part) => ({ text: part.text })),
+          })),
+          {
+            role: "user",
+            parts: [{ text: fullUserPrompt }],
+          },
+        ],
+        generationConfig: {
+          maxOutputTokens: 8192,
+          temperature: validatedData.mode === "thinking" ? 0.5 : 0.7,
+          topP: 0.9,
+        },
+      };
 
-    const openaiMessages = [
-      {
-        role: "system",
-        content: systemPrompt,
-      },
-      ...conversationHistory.map((msg) => ({
-        role: msg.role === "model" ? "assistant" : "user",
-        content: msg.parts.map((p) => p.text).join(""),
-      })),
-      {
-        role: "user",
-        content: userMessage,
-      },
-    ];
+      const initialModel = preferHighReasoning
+        ? "gemini-3.5-flash"
+        : "gemini-3.5-flash-lite";
+      const triedModels = new Set<string>([initialModel]);
 
-    const openaiRequestBody = {
-      model: validatedData.model,
-      messages: openaiMessages,
-      temperature: 0.7,
-      max_tokens: 8192,
-      stream: true,
-    };
+      response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${initialModel}:streamGenerateContent?alt=sse&key=${actualApiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(geminiRequestBody),
+        },
+      );
 
-    let apiUrl = "";
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
-    let bodyPayload: any;
+      if (response.status === 404 || response.status === 400) {
+        const candidates = await discoverGeminiCandidates(
+          actualApiKey,
+          triedModels,
+          preferHighReasoning,
+        );
 
-    if (validatedData.provider === "gemini") {
-      apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${validatedData.model}:streamGenerateContent?alt=sse&key=${actualApiKey}`;
-      bodyPayload = geminiRequestBody;
+        for (const candidate of candidates.slice(0, 4)) {
+          if (triedModels.has(candidate)) continue;
+          triedModels.add(candidate);
+
+          const retryRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${candidate}:streamGenerateContent?alt=sse&key=${actualApiKey}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(geminiRequestBody),
+            },
+          );
+
+          response = retryRes;
+          if (retryRes.ok || (retryRes.status !== 404 && retryRes.status !== 400)) {
+            break;
+          }
+        }
+      }
     } else {
-      if (validatedData.provider === "openai") {
-        apiUrl = "https://api.openai.com/v1/chat/completions";
-      } else if (validatedData.provider === "deepseek") {
+      let apiUrl = "https://api.openai.com/v1/chat/completions";
+      let defaultModel = preferHighReasoning ? "o3-mini" : "gpt-4o-mini";
+
+      if (provider === "deepseek") {
         apiUrl = "https://api.deepseek.com/chat/completions";
-      } else {
+        defaultModel = preferHighReasoning ? "deepseek-reasoner" : "deepseek-chat";
+      } else if (provider === "custom") {
         const base = validatedData.baseUrl || "https://api.openai.com/v1";
         apiUrl = base.endsWith("/chat/completions")
           ? base
           : `${base.replace(/\/$/, "")}/chat/completions`;
+        defaultModel = validatedData.model || "gpt-4o-mini";
       }
-      headers["Authorization"] = `Bearer ${actualApiKey}`;
-      bodyPayload = openaiRequestBody;
-    }
 
-    let response = await fetch(apiUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(bodyPayload),
-    });
+      const openaiMessages = [
+        { role: "system", content: systemPrompt },
+        ...conversationHistory.map((msg) => ({
+          role: msg.role === "model" ? "assistant" : "user",
+          content: msg.parts.map((p) => p.text).join(""),
+        })),
+        { role: "user", content: fullUserPrompt },
+      ];
 
-    // If Gemini returns 404 (e.g., deprecated/retired model cached in browser), auto-discover an available model and retry
-    if (response.status === 404 && validatedData.provider === "gemini") {
-      try {
-        const modelsRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models?key=${actualApiKey}`,
-          { signal: AbortSignal.timeout(5000) },
-        );
-        if (modelsRes.ok) {
-          const modelsData = await modelsRes.json();
-          const available = (modelsData?.models || [])
-            .filter(
-              (m: any) =>
-                Array.isArray(m.supportedGenerationMethods) &&
-                m.supportedGenerationMethods.includes("generateContent"),
-            )
-            .map((m: any) => String(m.name || "").replace(/^models\//, ""));
-
-          const preferredOrder = [
-            "gemini-2.5-flash",
-            "gemini-2.5-pro",
-            "gemini-2.5-flash-lite",
-            "gemini-flash-latest",
-            "gemini-pro-latest",
-          ];
-          const fallbackModel =
-            preferredOrder.find((p) => available.includes(p)) ||
-            available.find((m: string) => m.includes("gemini") && m.includes("flash")) ||
-            available.find((m: string) => m.includes("gemini"));
-
-          if (fallbackModel && fallbackModel !== validatedData.model) {
-            const retryUrl = `https://generativelanguage.googleapis.com/v1beta/models/${fallbackModel}:streamGenerateContent?alt=sse&key=${actualApiKey}`;
-            response = await fetch(retryUrl, {
-              method: "POST",
-              headers,
-              body: JSON.stringify(bodyPayload),
-            });
-          }
-        }
-      } catch (fallbackErr) {
-        console.warn("Gemini fallback model discovery failed:", fallbackErr);
-      }
+      response = await fetch(apiUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${actualApiKey}`,
+        },
+        body: JSON.stringify({
+          model: defaultModel,
+          messages: openaiMessages,
+          temperature: 0.7,
+          max_tokens: 8192,
+          stream: true,
+        }),
+      });
     }
 
     if (!response.ok) {
@@ -313,16 +411,6 @@ export async function POST(request: NextRequest) {
         errorDetails = JSON.parse(errorText);
       } catch {
         errorDetails = { error: { message: errorText } };
-      }
-
-      if (response.status === 400) {
-        return NextResponse.json(
-          {
-            error: "Invalid API key or request. Please check your credentials.",
-            details: errorDetails,
-          },
-          { status: 400 },
-        );
       }
 
       if (response.status === 401 || response.status === 403) {
@@ -338,24 +426,11 @@ export async function POST(request: NextRequest) {
       if (response.status === 429) {
         return NextResponse.json(
           {
-            error:
-              "Quota or Rate limit exceeded (429). Please wait a moment before trying again.",
+            error: "Rate limit reached. Please wait a moment and try again.",
             details: errorDetails,
             retryable: true,
           },
           { status: 429 },
-        );
-      }
-
-      if (response.status === 503) {
-        return NextResponse.json(
-          {
-            error:
-              "The AI model is currently overloaded. Please try again in a few moments or switch models.",
-            details: errorDetails,
-            retryable: true,
-          },
-          { status: 503 },
         );
       }
 
@@ -414,7 +489,7 @@ export async function POST(request: NextRequest) {
 
                 const data = JSON.parse(event.data);
                 let text = "";
-                if (validatedData.provider === "gemini") {
+                if (provider === "gemini") {
                   text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
                 } else {
                   text = data?.choices?.[0]?.delta?.content || "";
