@@ -1,12 +1,14 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
-import { formatDistanceToNow } from "date-fns";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { format, formatDistanceToNow, isToday, isYesterday } from "date-fns";
 import { ChatCircleIcon, SidebarIcon, XIcon } from "@phosphor-icons/react";
+import { Search } from "lucide-react";
 import ChatWindow from "./ChatWindow";
 import { University, Degree, Year, Semester } from "@prisma/client";
 import { cn } from "@/lib/utils";
@@ -171,6 +173,64 @@ export default function AIChatInterface({
     useState<AcademicContext | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<
+    Array<{
+      id: string;
+      name: string;
+      subject: string;
+      updatedAt: string;
+      snippet: string;
+    }>
+  >([]);
+  const [isSearching, setIsSearching] = useState(false);
+
+  // Ctrl+K / Cmd+K shortcut to open chat search
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Fetch search results when modal is open or query changes
+  useEffect(() => {
+    if (!searchOpen) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setIsSearching(true);
+      try {
+        const res = await fetch(
+          `/api/ai/chat/search?q=${encodeURIComponent(searchQuery.trim())}`,
+        );
+        if (res.ok && !cancelled) {
+          const data = await res.json();
+          setSearchResults(data.results || []);
+        }
+      } catch {
+        // Ignore network errors
+      } finally {
+        if (!cancelled) setIsSearching(false);
+      }
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchOpen, searchQuery]);
+
+  const formatSearchDate = (iso: string) => {
+    const d = new Date(iso);
+    if (isToday(d)) return "Today";
+    if (isYesterday(d)) return "Yesterday";
+    return format(d, "MMM d");
+  };
 
   const handleStartNewChat = (context: AcademicContext) => {
     setAcademicContext(context);
@@ -218,6 +278,15 @@ export default function AIChatInterface({
                 <h2 className="text-lg font-bold">AI Chat</h2>
               </div>
               <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSearchOpen(true)}
+                  title="Search chats (Ctrl+K)"
+                  className="h-8 w-8 rounded-md border-2 border-black p-0 text-black shadow-[2px_2px_0px_0px_#000] dark:border-white/20 dark:text-white dark:shadow-[2px_2px_0px_0px_#757373]"
+                >
+                  <Search className="h-3.5 w-3.5" />
+                </Button>
                 <Button
                   variant="outline"
                   size="sm"
@@ -359,7 +428,16 @@ export default function AIChatInterface({
                 <div className="border-b p-3">
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-lg font-bold">History</h2>
-                    <div className="flex items-center gap-4">
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setSearchOpen(true)}
+                        title="Search chats (Ctrl+K)"
+                        className="h-8 w-8 rounded-md border-2 border-black/20 p-0 font-bold text-black shadow-[2px_2px_0px_0px_#000] transition-all duration-200 hover:shadow-[4px_4px_0px_0px_#000] dark:border-white/20 dark:text-white dark:shadow-[2px_2px_0px_0px_#757373] dark:hover:shadow-[4px_4px_0px_0px_#757373]"
+                      >
+                        <Search className="h-4 w-4" />
+                      </Button>
                       <Button
                         variant="outline"
                         size="sm"
@@ -390,7 +468,7 @@ export default function AIChatInterface({
             </div>
 
             {/* Desktop Main Content */}
-            <div className="flex-1">
+            <div className="min-w-0 flex-1">
               <div className="flex h-full flex-col">
                 <ChatWindow
                   chatId={selectedChat}
@@ -417,6 +495,85 @@ export default function AIChatInterface({
           </div>
         )}
       </div>
+
+      {/* ChatGPT-style Search Modal */}
+      <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
+        <DialogContent className="max-w-xl gap-0 overflow-hidden rounded-2xl border border-black/15 bg-white p-0 shadow-2xl dark:border-white/15 dark:bg-zinc-900">
+          <DialogTitle className="sr-only">Search chats</DialogTitle>
+          <div className="flex items-center gap-3 border-b border-black/10 px-4 py-3 dark:border-white/10">
+            <Search className="h-4 w-4 shrink-0 text-zinc-400" />
+            <input
+              type="text"
+              autoFocus
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search chats, topics, or messages..."
+              className="flex-1 bg-transparent text-sm text-black placeholder:text-zinc-500 focus:outline-none dark:text-white dark:placeholder:text-zinc-400"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="text-xs font-medium text-zinc-500 hover:text-black dark:hover:text-white"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          <div className="max-h-96 overflow-y-auto p-2 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-zinc-300 dark:[&::-webkit-scrollbar-thumb]:bg-zinc-700">
+            <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              {searchQuery.trim() ? "Matching chats" : "Recent chats"}
+            </div>
+
+            {isSearching ? (
+              <div className="py-8 text-center text-xs text-muted-foreground">
+                Searching...
+              </div>
+            ) : searchResults.length === 0 ? (
+              <div className="py-8 text-center text-xs text-muted-foreground">
+                {searchQuery.trim()
+                  ? `No chats found matching "${searchQuery}"`
+                  : "No chats yet"}
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                {searchResults.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      handleSelectChat(item.id);
+                      setSearchOpen(false);
+                    }}
+                    className="flex w-full items-start justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800/80"
+                  >
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      <ChatCircleIcon
+                        className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400"
+                        weight="duotone"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-semibold text-black dark:text-white">
+                          {item.name}
+                        </div>
+                        {item.snippet && (
+                          <div className="mt-0.5 line-clamp-1 text-xs text-zinc-500 dark:text-zinc-400">
+                            {item.snippet}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <span className="shrink-0 text-[11px] text-zinc-400">
+                      {formatSearchDate(item.updatedAt)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

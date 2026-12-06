@@ -4,9 +4,77 @@
 import React, { Suspense } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import katex from "katex";
+import "katex/dist/katex.min.css";
 
 import { cn } from "@/lib/utils";
 import { CopyButton } from "@/components/ui/copy-button";
+
+const MATH_TOKEN_REGEX =
+  /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?!\s)(?:\\.|[^$\n])+?(?<!\s)\$)/g;
+
+function renderMathText(text: string): React.ReactNode {
+  if (!text || (!text.includes("$") && !text.includes("\\(") && !text.includes("\\["))) {
+    return text;
+  }
+
+  const parts: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  MATH_TOKEN_REGEX.lastIndex = 0;
+
+  while ((match = MATH_TOKEN_REGEX.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+
+    const token = match[0];
+    const isDisplay = token.startsWith("$$") || token.startsWith("\\[");
+    const expr = token.slice(isDisplay || token.startsWith("\\(") ? 2 : 1, isDisplay || token.endsWith("\\)") ? -2 : -1).trim();
+
+    try {
+      const html = katex.renderToString(expr, {
+        displayMode: isDisplay,
+        throwOnError: false,
+        strict: false,
+      });
+      parts.push(
+        isDisplay ? (
+          <span
+            key={`math-${match.index}`}
+            className="my-2 block overflow-x-auto py-1"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        ) : (
+          <span
+            key={`math-${match.index}`}
+            className="inline-block align-middle"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        ),
+      );
+    } catch {
+      parts.push(token);
+    }
+
+    lastIndex = MATH_TOKEN_REGEX.lastIndex;
+  }
+
+  if (lastIndex === 0) return text;
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+function renderChildrenWithMath(children: React.ReactNode): React.ReactNode {
+  return React.Children.map(children, (child) => {
+    if (typeof child === "string") {
+      return renderMathText(child);
+    }
+    return child;
+  });
+}
 
 interface MarkdownRendererProps {
   children: string;
@@ -188,9 +256,13 @@ const COMPONENTS = {
 };
 
 function withClass(Tag: keyof React.JSX.IntrinsicElements, classes: string) {
-  const Component = ({ node, ...props }: any) => {
+  const Component = ({ node, children, ...props }: any) => {
     const Element = Tag as any;
-    return <Element className={classes} {...props} />;
+    return (
+      <Element className={classes} {...props}>
+        {renderChildrenWithMath(children)}
+      </Element>
+    );
   };
   Component.displayName = Tag as string;
   return Component;

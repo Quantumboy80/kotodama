@@ -35,12 +35,13 @@ export function MessageList({
             : messageOptions;
 
         return (
-          <ChatMessage
-            key={index}
-            showTimeStamp={showTimeStamps}
-            {...message}
-            {...additionalOptions}
-          />
+          <div key={message.id || index} id={`chat-msg-${message.id}`} className="scroll-mt-4">
+            <ChatMessage
+              showTimeStamp={showTimeStamps}
+              {...message}
+              {...additionalOptions}
+            />
+          </div>
         );
       })}
       {isTyping && (
