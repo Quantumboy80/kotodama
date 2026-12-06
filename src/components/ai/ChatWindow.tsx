@@ -73,7 +73,7 @@ const GEMINI_MODELS = [
   { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash (Balanced)" },
   { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro (Most Capable)" },
   { value: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite (Fast)" },
-  { value: "gemini-2.0-flash", label: "Gemini 2.0 Flash (Stable)" },
+  { value: "gemini-flash-latest", label: "Gemini Flash Latest" },
 ];
 
 const OPENAI_MODELS = [
@@ -119,7 +119,15 @@ export default function ChatWindow({
     setProvider(savedProvider);
     const savedModel = localStorage.getItem("ai_model");
     if (savedModel) {
-      setSelectedModel(savedModel);
+      if (
+        savedProvider === "gemini" &&
+        !GEMINI_MODELS.some((m) => m.value === savedModel)
+      ) {
+        setSelectedModel("gemini-2.5-flash");
+        localStorage.setItem("ai_model", "gemini-2.5-flash");
+      } else {
+        setSelectedModel(savedModel);
+      }
     }
 
     const loadMessages = async () => {

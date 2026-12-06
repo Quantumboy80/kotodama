@@ -255,11 +255,54 @@ export async function POST(request: NextRequest) {
       bodyPayload = openaiRequestBody;
     }
 
-    const response = await fetch(apiUrl, {
+    let response = await fetch(apiUrl, {
       method: "POST",
       headers,
       body: JSON.stringify(bodyPayload),
     });
+
+    // If Gemini returns 404 (e.g., deprecated/retired model cached in browser), auto-discover an available model and retry
+    if (response.status === 404 && validatedData.provider === "gemini") {
+      try {
+        const modelsRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models?key=${actualApiKey}`,
+          { signal: AbortSignal.timeout(5000) },
+        );
+        if (modelsRes.ok) {
+          const modelsData = await modelsRes.json();
+          const available = (modelsData?.models || [])
+            .filter(
+              (m: any) =>
+                Array.isArray(m.supportedGenerationMethods) &&
+                m.supportedGenerationMethods.includes("generateContent"),
+            )
+            .map((m: any) => String(m.name || "").replace(/^models\//, ""));
+
+          const preferredOrder = [
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-2.5-flash-lite",
+            "gemini-flash-latest",
+            "gemini-pro-latest",
+          ];
+          const fallbackModel =
+            preferredOrder.find((p) => available.includes(p)) ||
+            available.find((m: string) => m.includes("gemini") && m.includes("flash")) ||
+            available.find((m: string) => m.includes("gemini"));
+
+          if (fallbackModel && fallbackModel !== validatedData.model) {
+            const retryUrl = `https://generativelanguage.googleapis.com/v1beta/models/${fallbackModel}:streamGenerateContent?alt=sse&key=${actualApiKey}`;
+            response = await fetch(retryUrl, {
+              method: "POST",
+              headers,
+              body: JSON.stringify(bodyPayload),
+            });
+          }
+        }
+      } catch (fallbackErr) {
+        console.warn("Gemini fallback model discovery failed:", fallbackErr);
+      }
+    }
 
     if (!response.ok) {
       const errorText = await response.text();
@@ -316,9 +359,12 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      const upstreamMsg = errorDetails?.error?.message;
       return NextResponse.json(
         {
-          error: `AI service error (${response.status}). Please try again.`,
+          error: upstreamMsg
+            ? `AI service error (${response.status}): ${upstreamMsg}`
+            : `AI service error (${response.status}). Please try again.`,
           details: errorDetails,
           retryable: response.status >= 500,
         },
