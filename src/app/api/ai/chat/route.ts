@@ -49,6 +49,17 @@ const chatSchema = z.object({
     .optional()
     .default("instant"),
   attachmentContext: z.string().max(30000).optional(),
+  attachments: z
+    .array(
+      z.object({
+        name: z.string(),
+        mimeType: z.string(),
+        data: z.string().max(4_500_000),
+      }),
+    )
+    .max(4)
+    .optional()
+    .default([]),
 });
 
 function getClientIP(request: NextRequest): string {
@@ -256,6 +267,9 @@ export async function POST(request: NextRequest) {
       : userMessage;
 
     const explicitUrls = extractUrlsFromText(userMessage);
+    const youtubeUrls = explicitUrls.filter((u) =>
+      /(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)/i.test(u),
+    );
     const webResultLimit = validatedData.mode === "deep-research" ? 8 : 5;
     const runWebSearch =
       (validatedData.enableWebSearch || validatedData.mode === "deep-research") &&
@@ -301,7 +315,26 @@ export async function POST(request: NextRequest) {
     let response: Response;
 
     if (provider === "gemini") {
-      const geminiRequestBody = {
+      const userParts: any[] = [{ text: fullUserPrompt }];
+
+      for (const att of validatedData.attachments) {
+        userParts.push({
+          inlineData: {
+            mimeType: att.mimeType,
+            data: att.data,
+          },
+        });
+      }
+
+      if (youtubeUrls.length > 0) {
+        userParts.push({
+          fileData: {
+            fileUri: youtubeUrls[0],
+          },
+        });
+      }
+
+      const buildGeminiBody = (parts: any[]) => ({
         systemInstruction: {
           parts: [{ text: systemPrompt }],
         },
@@ -312,7 +345,7 @@ export async function POST(request: NextRequest) {
           })),
           {
             role: "user",
-            parts: [{ text: fullUserPrompt }],
+            parts,
           },
         ],
         generationConfig: {
@@ -320,7 +353,9 @@ export async function POST(request: NextRequest) {
           temperature: validatedData.mode === "thinking" ? 0.5 : 0.7,
           topP: 0.9,
         },
-      };
+      });
+
+      const geminiRequestBody = buildGeminiBody(userParts);
 
       const initialModel = preferHighReasoning
         ? "gemini-3.5-flash"
@@ -362,6 +397,20 @@ export async function POST(request: NextRequest) {
           }
         }
       }
+
+      // If YouTube fileData caused a 400, retry without fileData using fetched webpage/web context
+      if (response.status === 400 && youtubeUrls.length > 0) {
+        const partsWithoutFileData = userParts.filter((p) => !p.fileData);
+        const lastTried = Array.from(triedModels).pop() || initialModel;
+        response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${lastTried}:streamGenerateContent?alt=sse&key=${actualApiKey}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(buildGeminiBody(partsWithoutFileData)),
+          },
+        );
+      }
     } else {
       let apiUrl = "https://api.openai.com/v1/chat/completions";
       let defaultModel = preferHighReasoning ? "o3-mini" : "gpt-4o-mini";
@@ -377,13 +426,27 @@ export async function POST(request: NextRequest) {
         defaultModel = validatedData.model || "gpt-4o-mini";
       }
 
+      const imageAttachments = validatedData.attachments.filter((a) =>
+        a.mimeType.startsWith("image/"),
+      );
+      const userMessageContent: any =
+        imageAttachments.length > 0
+          ? [
+              { type: "text", text: fullUserPrompt },
+              ...imageAttachments.map((img) => ({
+                type: "image_url",
+                image_url: { url: `data:${img.mimeType};base64,${img.data}` },
+              })),
+            ]
+          : fullUserPrompt;
+
       const openaiMessages = [
         { role: "system", content: systemPrompt },
         ...conversationHistory.map((msg) => ({
           role: msg.role === "model" ? "assistant" : "user",
           content: msg.parts.map((p) => p.text).join(""),
         })),
-        { role: "user", content: fullUserPrompt },
+        { role: "user", content: userMessageContent },
       ];
 
       response = await fetch(apiUrl, {

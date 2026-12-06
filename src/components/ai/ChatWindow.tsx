@@ -60,7 +60,10 @@ interface RetrievedSources {
 
 interface AttachedFile {
   name: string;
-  content: string;
+  mimeType: string;
+  textContent?: string;
+  base64Data?: string;
+  previewUrl?: string;
 }
 
 interface ChatWindowProps {
@@ -102,7 +105,7 @@ export default function ChatWindow({
   const [enableWebSearch, setEnableWebSearch] = useState(true);
   const [enableNotesRag, setEnableNotesRag] = useState(true);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-  const [attachedFile, setAttachedFile] = useState<AttachedFile | null>(null);
+  const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
   const [isListening, setIsListening] = useState(false);
   const [latestSources, setLatestSources] = useState<RetrievedSources | null>(
     null,
@@ -169,28 +172,85 @@ export default function ChatWindow({
     textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
   }, [input]);
 
+  const readFileAsBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || "");
+        const commaIdx = result.indexOf(",");
+        resolve(commaIdx !== -1 ? result.slice(commaIdx + 1) : result);
+      };
+      reader.onerror = () => reject(new Error("Failed to read file"));
+      reader.readAsDataURL(file);
+    });
+
   const handleFileAttach = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const selected = Array.from(e.target.files || []);
+    if (selected.length === 0) return;
     e.target.value = "";
     setPlusMenuOpen(false);
 
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error("Please attach files under 5 MB.");
-      return;
+    const newAttachments: AttachedFile[] = [];
+
+    for (const file of selected.slice(0, 4)) {
+      const isBinaryMultimodal =
+        file.type.startsWith("image/") ||
+        file.type === "application/pdf" ||
+        file.type.startsWith("audio/") ||
+        file.type.startsWith("video/") ||
+        /\.(png|jpe?g|webp|gif|pdf|mp3|wav|m4a|ogg|webm|mp4|mov)$/i.test(
+          file.name,
+        );
+
+      if (isBinaryMultimodal) {
+        if (file.size > 3 * 1024 * 1024) {
+          toast.error(
+            `${file.name} is over 3 MB. For large videos/PDFs, upload to Notes or paste a YouTube/Drive link.`,
+          );
+          continue;
+        }
+        try {
+          const base64Data = await readFileAsBase64(file);
+          const mimeType =
+            file.type ||
+            (file.name.toLowerCase().endsWith(".pdf")
+              ? "application/pdf"
+              : "application/octet-stream");
+          const previewUrl = mimeType.startsWith("image/")
+            ? URL.createObjectURL(file)
+            : undefined;
+          newAttachments.push({
+            name: file.name,
+            mimeType,
+            base64Data,
+            previewUrl,
+          });
+        } catch {
+          toast.error(`Could not read ${file.name}.`);
+        }
+      } else {
+        if (file.size > 2 * 1024 * 1024) {
+          toast.error(`${file.name} is too large.`);
+          continue;
+        }
+        try {
+          const text = await file.text();
+          newAttachments.push({
+            name: file.name,
+            mimeType: file.type || "text/plain",
+            textContent: text.slice(0, 25000),
+          });
+        } catch {
+          toast.error(`Could not read ${file.name}.`);
+        }
+      }
     }
 
-    try {
-      const text = await file.text();
-      // Check if mostly readable text
-      const cleaned = text.replace(/[^\x20-\x7E\r\n\t]/g, " ").trim();
-      setAttachedFile({
-        name: file.name,
-        content: cleaned.slice(0, 25000) || `Attached file: ${file.name} (${Math.round(file.size / 1024)} KB)`,
-      });
-      toast.success(`Attached ${file.name}`);
-    } catch {
-      toast.error("Could not read file.");
+    if (newAttachments.length > 0) {
+      setAttachedFiles((prev) => [...prev, ...newAttachments].slice(0, 4));
+      toast.success(
+        `Attached ${newAttachments.map((f) => f.name).join(", ")}`,
+      );
     }
   };
 
@@ -243,13 +303,15 @@ export default function ChatWindow({
     event?.preventDefault?.();
 
     const rawText = (overrideText ?? input).trim();
-    if (!rawText || isLoading) return;
+    if ((!rawText && attachedFiles.length === 0) || isLoading) return;
 
+    const effectivePrompt =
+      rawText || "Please analyze the attached file(s) and explain them clearly.";
     const activeMode = overrideMode ?? mode;
-    const filePayload = attachedFile;
+    const filesPayload = attachedFiles;
 
     setInput("");
-    setAttachedFile(null);
+    setAttachedFiles([]);
     setPlusMenuOpen(false);
     setIsLoading(true);
     setLogoStatus("thinking");
@@ -267,7 +329,9 @@ export default function ChatWindow({
       let activeChatId = currentChatId;
       if (!activeChatId) {
         const autoTitle =
-          rawText.length > 48 ? `${rawText.slice(0, 48).trim()}...` : rawText;
+          effectivePrompt.length > 48
+            ? `${effectivePrompt.slice(0, 48).trim()}...`
+            : effectivePrompt;
         const chatResponse = await fetch("/api/ai/chat/create", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -292,9 +356,23 @@ export default function ChatWindow({
         onChatCreated(activeChatId!);
       }
 
-      const displayContent = filePayload
-        ? `📎 ${filePayload.name}\n\n${rawText}`
-        : rawText;
+      const displayContent =
+        filesPayload.length > 0
+          ? `${filesPayload.map((f) => `📎 ${f.name}`).join("  ")}\n\n${effectivePrompt}`
+          : effectivePrompt;
+
+      const textAttachmentContext = filesPayload
+        .filter((f) => f.textContent)
+        .map((f) => `--- File: ${f.name} ---\n${f.textContent}`)
+        .join("\n\n");
+
+      const binaryAttachments = filesPayload
+        .filter((f) => f.base64Data)
+        .map((f) => ({
+          name: f.name,
+          mimeType: f.mimeType,
+          data: f.base64Data!,
+        }));
 
       const userMsg: Message = {
         id: Date.now().toString(),
@@ -330,7 +408,7 @@ export default function ChatWindow({
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
-          message: rawText,
+          message: effectivePrompt,
           chatId: activeChatId,
           history: historySnapshot,
           model: savedProvider === "custom" ? savedModel : undefined,
@@ -346,7 +424,8 @@ export default function ChatWindow({
           enableWebSearch,
           enableNotesRag,
           mode: activeMode,
-          attachmentContext: filePayload?.content,
+          attachmentContext: textAttachmentContext || undefined,
+          attachments: binaryAttachments,
         }),
       });
 
@@ -491,7 +570,8 @@ export default function ChatWindow({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".txt,.md,.csv,.json,.js,.ts,.tsx,.jsx,.py,.java,.cpp,.c,.html,.css,.pdf"
+        multiple
+        accept="image/*,application/pdf,audio/*,video/*,.txt,.md,.csv,.json,.js,.ts,.tsx,.jsx,.py,.java,.cpp,.c,.html,.css"
         className="hidden"
         onChange={handleFileAttach}
       />
@@ -511,10 +591,10 @@ export default function ChatWindow({
             <PaperclipIcon className="h-4 w-4 shrink-0 text-zinc-600 dark:text-zinc-300" />
             <div>
               <div className="font-semibold text-black dark:text-white">
-                Add files &amp; notes
+                Add photos, PDFs, audio &amp; video
               </div>
               <div className="text-xs text-muted-foreground">
-                Upload code, text, or study docs
+                Images, PDFs, voice clips, videos, or code (up to 3 MB)
               </div>
             </div>
           </button>
@@ -660,19 +740,36 @@ export default function ChatWindow({
         }}
         className="rounded-3xl border border-black/15 bg-zinc-50 p-3 shadow-lg transition-all focus-within:border-black/40 dark:border-white/15 dark:bg-zinc-900/95 dark:focus-within:border-white/30"
       >
-        {attachedFile && (
-          <div className="mb-2 flex items-center justify-between rounded-xl border border-black/10 bg-white px-3 py-1.5 text-xs dark:border-white/10 dark:bg-zinc-800">
-            <span className="flex items-center gap-2 font-medium text-black dark:text-white truncate">
-              <FileTextIcon className="h-4 w-4 shrink-0 text-emerald-500" />
-              {attachedFile.name}
-            </span>
-            <button
-              type="button"
-              onClick={() => setAttachedFile(null)}
-              className="ml-2 text-zinc-400 hover:text-black dark:hover:text-white"
-            >
-              <XIcon className="h-3.5 w-3.5" />
-            </button>
+        {attachedFiles.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-2">
+            {attachedFiles.map((file, idx) => (
+              <div
+                key={`${file.name}-${idx}`}
+                className="flex items-center gap-2 rounded-xl border border-black/10 bg-white px-2.5 py-1.5 text-xs dark:border-white/10 dark:bg-zinc-800"
+              >
+                {file.previewUrl ? (
+                  <img
+                    src={file.previewUrl}
+                    alt={file.name}
+                    className="h-7 w-7 rounded object-cover"
+                  />
+                ) : (
+                  <FileTextIcon className="h-4 w-4 shrink-0 text-emerald-500" />
+                )}
+                <span className="max-w-[140px] truncate font-medium text-black dark:text-white">
+                  {file.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAttachedFiles((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                  className="text-zinc-400 hover:text-black dark:hover:text-white"
+                >
+                  <XIcon className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
           </div>
         )}
 
@@ -767,7 +864,7 @@ export default function ChatWindow({
             ) : (
               <button
                 type="submit"
-                disabled={!input.trim()}
+                disabled={!input.trim() && attachedFiles.length === 0}
                 title="Send message"
                 className="flex h-8 w-8 items-center justify-center rounded-full bg-black text-white transition-all hover:scale-105 disabled:opacity-30 dark:bg-white dark:text-black"
               >
