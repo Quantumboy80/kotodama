@@ -17,7 +17,7 @@ import {
   PlusIcon,
   SparkleIcon,
   SquareIcon,
-  TelescopeIcon,
+  CompassIcon,
   XIcon,
 } from "@phosphor-icons/react";
 import { Badge } from "@/components/ui/badge";
@@ -582,7 +582,7 @@ export default function ChatWindow({
             }}
             className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
           >
-            <TelescopeIcon className="h-4 w-4 shrink-0 text-sky-500" />
+            <CompassIcon className="h-4 w-4 shrink-0 text-sky-500" />
             <div>
               <div className="font-semibold text-black dark:text-white">
                 Deep research
@@ -814,7 +814,7 @@ export default function ChatWindow({
               {[
                 {
                   label: "Deep Research",
-                  icon: TelescopeIcon,
+                  icon: CompassIcon,
                   action: () => {
                     setMode("deep-research");
                     setEnableWebSearch(true);
