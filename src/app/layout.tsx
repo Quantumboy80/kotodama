@@ -3,6 +3,7 @@ import "./globals.css";
 import Umami from "@/components/auth/Umami";
 import { ThemeProvider } from "@/components/ui/theme-provider";
 import { DeviceFingerprint } from "@/components/auth/DeviceFingerprint";
+import KotodamaPreloader from "@/components/core/KotodamaPreloader";
 import { ViewTransitions } from "next-view-transitions";
 import Footer from "@/components/core/Footer";
 import { ReactLenis } from "@/utils/lenis";
@@ -156,6 +157,7 @@ export default function RootLayout({
           >
             <DeviceFingerprint />
             <ThemeProvider defaultTheme="light" storageKey="kotodama-theme">
+              <KotodamaPreloader />
               <MainNav />
               {children}
               <Toaster />

@@ -108,7 +108,7 @@ export default function ChatWindow({
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
   const [isListening, setIsListening] = useState(false);
-  const [showQuestionsToc, setShowQuestionsToc] = useState(true);
+  const [tocOpen, setTocOpen] = useState(false);
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
   const [latestSources, setLatestSources] = useState<RetrievedSources | null>(
     null,
@@ -920,9 +920,9 @@ export default function ChatWindow({
         {userQuestions.length > 0 && (
           <button
             type="button"
-            onClick={() => setShowQuestionsToc((v) => !v)}
+            onClick={() => setTocOpen((v) => !v)}
             className="inline-flex items-center gap-1.5 rounded-full border border-black/15 bg-white px-3 py-1 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-white/15 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            title="Toggle Questions Table of Contents"
+            title="Toggle Questions Progress Tracker"
           >
             <ListTree className="h-3.5 w-3.5" />
             <span>Questions ({userQuestions.length})</span>
@@ -1008,142 +1008,154 @@ export default function ChatWindow({
           </div>
         </div>
       ) : (
-        /* Active Conversation + Right-Side Questions TOC */
-        <div className="flex min-h-0 w-full flex-1">
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div
-              className="relative flex-1 overflow-y-auto py-4 [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-zinc-300 dark:[&::-webkit-scrollbar-thumb]:bg-zinc-700"
-              ref={containerRef}
-              onScroll={handleScroll}
-              onTouchStart={handleTouchStart}
-              data-lenis-prevent
-            >
-              <div className="mx-auto w-full max-w-4xl px-3 sm:px-6">
-                <MessageList messages={messages} isTyping={isLoading} />
+        /* Active Conversation + Floating Right-Edge Question Tracker */
+        <div className="relative flex min-h-0 w-full flex-1 flex-col">
+          <div
+            className="relative flex-1 overflow-y-auto py-4 [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-zinc-300 dark:[&::-webkit-scrollbar-thumb]:bg-zinc-700"
+            ref={containerRef}
+            onScroll={handleScroll}
+            onTouchStart={handleTouchStart}
+            data-lenis-prevent
+          >
+            <div className="mx-auto w-full max-w-4xl px-3 sm:px-6">
+              <MessageList messages={messages} isTyping={isLoading} />
 
-                {latestSources &&
-                  (latestSources.notes.length > 0 ||
-                    latestSources.web.length > 0 ||
-                    latestSources.pages.length > 0) && (
-                    <div className="mt-4 flex flex-wrap items-center gap-1.5 px-1">
-                      <span className="flex items-center gap-1 text-xs font-semibold text-muted-foreground">
-                        <SparkleIcon className="h-3.5 w-3.5" /> Sources:
-                      </span>
-                      {latestSources.notes.map((n, idx) => (
+              {latestSources &&
+                (latestSources.notes.length > 0 ||
+                  latestSources.web.length > 0 ||
+                  latestSources.pages.length > 0) && (
+                  <div className="mt-4 flex flex-wrap items-center gap-1.5 px-1">
+                    <span className="flex items-center gap-1 text-xs font-semibold text-muted-foreground">
+                      <SparkleIcon className="h-3.5 w-3.5" /> Sources:
+                    </span>
+                    {latestSources.notes.map((n, idx) => (
+                      <Badge
+                        key={`note-${idx}`}
+                        variant="secondary"
+                        className="border border-black/15 text-[11px] font-medium dark:border-white/15"
+                      >
+                        Note: {n.title}
+                      </Badge>
+                    ))}
+                    {latestSources.web.map((w, idx) => (
+                      <a
+                        key={`web-${idx}`}
+                        href={w.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
                         <Badge
-                          key={`note-${idx}`}
-                          variant="secondary"
-                          className="border border-black/15 text-[11px] font-medium dark:border-white/15"
+                          variant="outline"
+                          className="cursor-pointer border-black/15 text-[11px] font-medium hover:bg-zinc-100 dark:border-white/15 dark:hover:bg-zinc-800"
                         >
-                          Note: {n.title}
+                          {w.title.slice(0, 36)}
+                          {w.title.length > 36 ? "..." : ""}
                         </Badge>
-                      ))}
-                      {latestSources.web.map((w, idx) => (
-                        <a
-                          key={`web-${idx}`}
-                          href={w.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                      </a>
+                    ))}
+                    {latestSources.pages.map((p, idx) => (
+                      <a
+                        key={`page-${idx}`}
+                        href={p.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <Badge
+                          variant="outline"
+                          className="cursor-pointer border-black/15 text-[11px] font-medium hover:bg-zinc-100 dark:border-white/15 dark:hover:bg-zinc-800"
                         >
-                          <Badge
-                            variant="outline"
-                            className="cursor-pointer border-black/15 text-[11px] font-medium hover:bg-zinc-100 dark:border-white/15 dark:hover:bg-zinc-800"
-                          >
-                            {w.title.slice(0, 36)}
-                            {w.title.length > 36 ? "..." : ""}
-                          </Badge>
-                        </a>
-                      ))}
-                      {latestSources.pages.map((p, idx) => (
-                        <a
-                          key={`page-${idx}`}
-                          href={p.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          <Badge
-                            variant="outline"
-                            className="cursor-pointer border-black/15 text-[11px] font-medium hover:bg-zinc-100 dark:border-white/15 dark:hover:bg-zinc-800"
-                          >
-                            Page: {p.title.slice(0, 32)}
-                          </Badge>
-                        </a>
-                      ))}
-                    </div>
-                  )}
-
-                {!shouldAutoScroll && (
-                  <div className="pointer-events-none sticky bottom-2 flex w-full justify-end pr-2">
-                    <Button
-                      onClick={scrollToBottom}
-                      className="pointer-events-auto h-8 w-8 rounded-full border border-black/20 bg-white shadow-md dark:border-white/20 dark:bg-zinc-900"
-                      size="icon"
-                      variant="ghost"
-                    >
-                      <ArrowDownIcon className="h-4 w-4" weight="duotone" />
-                    </Button>
+                          Page: {p.title.slice(0, 32)}
+                        </Badge>
+                      </a>
+                    ))}
                   </div>
                 )}
-              </div>
-            </div>
 
-            <div className="mx-auto w-full max-w-4xl px-3 pt-2 pb-4 sm:px-6">
-              {renderComposer(false)}
+              {!shouldAutoScroll && (
+                <div className="pointer-events-none sticky bottom-2 flex w-full justify-end pr-2">
+                  <Button
+                    onClick={scrollToBottom}
+                    className="pointer-events-auto h-8 w-8 rounded-full border border-black/20 bg-white shadow-md dark:border-white/20 dark:bg-zinc-900"
+                    size="icon"
+                    variant="ghost"
+                  >
+                    <ArrowDownIcon className="h-4 w-4" weight="duotone" />
+                  </Button>
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Right-side Questions Table of Contents */}
-          {showQuestionsToc && userQuestions.length > 0 && (
-            <aside className="hidden w-64 shrink-0 flex-col border-l border-black/10 bg-zinc-50/50 lg:flex dark:border-white/10 dark:bg-zinc-950/50">
-              <div className="flex items-center justify-between border-b border-black/10 px-3.5 py-2.5 dark:border-white/10">
-                <span className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                  <ListTree className="h-3.5 w-3.5" />
-                  Questions ({userQuestions.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowQuestionsToc(false)}
-                  className="rounded p-0.5 text-zinc-400 hover:text-black dark:hover:text-white"
-                  title="Hide TOC"
-                >
-                  <XIcon className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="flex-1 space-y-1 overflow-y-auto p-2.5 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-zinc-300 dark:[&::-webkit-scrollbar-thumb]:bg-zinc-700">
-                {userQuestions.map((q, idx) => {
-                  const preview = q.content
-                    .replace(/^📎[^\n]*\n+/, "")
-                    .replace(/\s+/g, " ")
-                    .trim();
-                  const isActive = activeQuestionId === q.id;
-                  return (
-                    <button
-                      key={q.id}
-                      type="button"
-                      onClick={() => scrollToQuestion(q.id)}
-                      className={`group flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
-                        isActive
-                          ? "bg-black text-white dark:bg-white dark:text-black"
-                          : "text-zinc-600 hover:bg-zinc-200/60 hover:text-black dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-white"
-                      }`}
-                    >
-                      <span
-                        className={`shrink-0 font-mono text-[10px] font-bold mt-0.5 ${
+          <div className="mx-auto w-full max-w-4xl px-3 pt-2 pb-4 sm:px-6">
+            {renderComposer(false)}
+          </div>
+
+          {/* Floating Right-Edge Minimap / Question Progress Tracker */}
+          {userQuestions.length > 0 && (
+            <div
+              className="fixed right-4 top-1/2 z-30 -translate-y-1/2 md:absolute md:right-4"
+              onMouseEnter={() => setTocOpen(true)}
+              onMouseLeave={() => setTocOpen(false)}
+            >
+              <div className="relative flex items-center justify-end">
+                {/* Expanded floating popover card */}
+                {tocOpen && (
+                  <div className="mr-3 max-h-72 w-64 overflow-y-auto rounded-2xl border border-black/15 bg-white/95 p-1.5 shadow-2xl backdrop-blur-md dark:border-white/15 dark:bg-zinc-900/95 [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-zinc-300 dark:[&::-webkit-scrollbar-thumb]:bg-zinc-700">
+                    {userQuestions.map((q, idx) => {
+                      const preview = q.content
+                        .replace(/^📎[^\n]*\n+/, "")
+                        .replace(/\s+/g, " ")
+                        .trim();
+                      const isActive =
+                        activeQuestionId === q.id ||
+                        (!activeQuestionId && idx === userQuestions.length - 1);
+                      return (
+                        <button
+                          key={q.id}
+                          type="button"
+                          onClick={() => {
+                            scrollToQuestion(q.id);
+                            setTocOpen(false);
+                          }}
+                          title={preview}
+                          className={`flex w-full items-center rounded-xl px-3 py-2 text-left text-xs transition-colors ${
+                            isActive
+                              ? "bg-zinc-100 font-semibold text-black dark:bg-zinc-800 dark:text-white"
+                              : "text-zinc-600 hover:bg-zinc-100/70 hover:text-black dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-white"
+                          }`}
+                        >
+                          <span className="truncate">
+                            {preview || `Question ${idx + 1}`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Minimalist tick-bar progress strip */}
+                <div className="hidden cursor-pointer flex-col items-end gap-2 rounded-full py-2 pl-2 sm:flex">
+                  {userQuestions.map((q, idx) => {
+                    const isActive =
+                      activeQuestionId === q.id ||
+                      (!activeQuestionId && idx === userQuestions.length - 1);
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        onClick={() => scrollToQuestion(q.id)}
+                        aria-label={`Jump to question ${idx + 1}`}
+                        className={`h-[2.5px] rounded-full transition-all duration-200 ${
                           isActive
-                            ? "text-white/80 dark:text-black/70"
-                            : "text-zinc-400 dark:text-zinc-500"
+                            ? "w-5 bg-black dark:bg-white"
+                            : "w-3 bg-zinc-400/50 hover:w-4 hover:bg-zinc-600 dark:bg-zinc-600 dark:hover:bg-zinc-300"
                         }`}
-                      >
-                        Q{idx + 1}
-                      </span>
-                      <span className="line-clamp-2 leading-snug">
-                        {preview || "Attachment"}
-                      </span>
-                    </button>
-                  );
-                })}
+                      />
+                    );
+                  })}
+                </div>
               </div>
-            </aside>
+            </div>
           )}
         </div>
       )}
