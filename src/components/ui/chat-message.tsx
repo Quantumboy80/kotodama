@@ -16,12 +16,12 @@ import { FilePreview } from "@/components/ui/file-preview";
 import { MarkdownRenderer } from "@/components/ui/markdown-renderer";
 
 const chatBubbleVariants = cva(
-  "group/message relative break-words rounded-lg p-3 text-sm sm:max-w-[70%] neuro",
+  "group/message relative break-words",
   {
     variants: {
       isUser: {
-        true: "bg-primary text-primary-foreground",
-        false: "bg-muted text-foreground",
+        true: "max-w-[85%] sm:max-w-[75%] rounded-2xl bg-zinc-900 px-4 py-2.5 text-sm text-white shadow-sm dark:bg-zinc-800",
+        false: "w-full max-w-none bg-transparent px-0 py-1 text-[15px] leading-7 text-foreground",
       },
       animation: {
         none: "",

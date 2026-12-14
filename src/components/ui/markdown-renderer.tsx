@@ -240,17 +240,17 @@ const COMPONENTS = {
   li: withClass("li", "my-1.5"),
   table: withClass(
     "table",
-    "w-full border-collapse overflow-y-auto rounded-md border border-foreground/20",
+    "my-3 w-full border-collapse overflow-x-auto text-sm",
   ),
   th: withClass(
     "th",
-    "border border-foreground/20 px-4 py-2 text-left font-bold [&[align=center]]:text-center [&[align=right]]:text-right",
+    "border-b border-foreground/20 px-3 py-2 text-left font-semibold text-foreground [&[align=center]]:text-center [&[align=right]]:text-right",
   ),
   td: withClass(
     "td",
-    "border border-foreground/20 px-4 py-2 text-left [&[align=center]]:text-center [&[align=right]]:text-right",
+    "border-b border-foreground/10 px-3 py-2 text-left text-foreground/90 [&[align=center]]:text-center [&[align=right]]:text-right",
   ),
-  tr: withClass("tr", "m-0 border-t p-0 even:bg-muted"),
+  tr: withClass("tr", "m-0 p-0"),
   p: withClass("p", "whitespace-pre-wrap"),
   hr: withClass("hr", "border-foreground/20"),
 };

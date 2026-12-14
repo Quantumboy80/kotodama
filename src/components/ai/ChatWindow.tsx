@@ -330,6 +330,7 @@ export default function ChatWindow({
 
     try {
       let activeChatId = currentChatId;
+      let createdNewChatId: string | null = null;
       if (!activeChatId) {
         const autoTitle =
           effectivePrompt.length > 48
@@ -355,8 +356,8 @@ export default function ChatWindow({
 
         const newChat = await chatResponse.json();
         activeChatId = newChat.id;
+        createdNewChatId = activeChatId;
         setCurrentChatId(activeChatId);
-        onChatCreated(activeChatId!);
       }
 
       const displayContent =
@@ -406,31 +407,38 @@ export default function ChatWindow({
       const savedBaseUrl = localStorage.getItem("ai_base_url") || "";
       const savedModel = localStorage.getItem("ai_model") || undefined;
 
-      const response = await fetch("/api/ai/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          message: effectivePrompt,
-          chatId: activeChatId,
-          history: historySnapshot,
-          model: savedProvider === "custom" ? savedModel : undefined,
-          apiKey: encryptedApiKey,
-          isEncrypted: Boolean(encryptedApiKey),
-          university: academicContext.university,
-          degree: academicContext.degree,
-          year: academicContext.year,
-          semester: academicContext.semester,
-          subject: academicContext.subject || "General",
-          provider: savedProvider === "custom" ? "custom" : "auto",
-          baseUrl: savedBaseUrl || undefined,
-          enableWebSearch,
-          enableNotesRag,
-          mode: activeMode,
-          attachmentContext: textAttachmentContext || undefined,
-          attachments: binaryAttachments,
-        }),
-      });
+      const fetchAIStream = async () =>
+        fetch("/api/ai/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            message: effectivePrompt,
+            chatId: activeChatId,
+            history: historySnapshot,
+            model: savedProvider === "custom" ? savedModel : undefined,
+            apiKey: encryptedApiKey,
+            isEncrypted: Boolean(encryptedApiKey),
+            university: academicContext.university,
+            degree: academicContext.degree,
+            year: academicContext.year,
+            semester: academicContext.semester,
+            subject: academicContext.subject || "General",
+            provider: savedProvider === "custom" ? "custom" : "auto",
+            baseUrl: savedBaseUrl || undefined,
+            enableWebSearch,
+            enableNotesRag,
+            mode: activeMode,
+            attachmentContext: textAttachmentContext || undefined,
+            attachments: binaryAttachments,
+          }),
+        });
+
+      let response = await fetchAIStream();
+      if (!response.ok && response.status >= 500) {
+        // Automatic single client-side retry on transient 5xx
+        response = await fetchAIStream();
+      }
 
       if (!response.ok) {
         let errorMessage = "Failed to send message. Please try again.";
@@ -460,6 +468,25 @@ export default function ChatWindow({
       };
       setMessages((prev) => [...prev, assistantMsg]);
 
+      const processLine = (line: string) => {
+        if (!line.startsWith("data: ")) return;
+        const data = JSON.parse(line.slice(6));
+        if (data.sources) {
+          setLatestSources(data.sources);
+        } else if (data.text) {
+          fullResponse += data.text;
+          setMessages((prev) =>
+            prev.map((msg, index) =>
+              index === prev.length - 1
+                ? { ...msg, content: fullResponse }
+                : msg,
+            ),
+          );
+        } else if (data.error) {
+          throw new Error(data.error);
+        }
+      };
+
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -469,65 +496,55 @@ export default function ChatWindow({
         sseBuffer = lines.pop() || "";
 
         for (const line of lines) {
-          if (line.startsWith("data: ")) {
-            try {
-              const data = JSON.parse(line.slice(6));
-              if (data.sources) {
-                setLatestSources(data.sources);
-              } else if (data.text) {
-                fullResponse += data.text;
-                setMessages((prev) =>
-                  prev.map((msg, index) =>
-                    index === prev.length - 1
-                      ? { ...msg, content: fullResponse }
-                      : msg,
-                  ),
-                );
-              } else if (data.done) {
-                if (fullResponse) {
-                  await fetch("/api/ai/message/create", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                      chatId: activeChatId,
-                      role: "ASSISTANT",
-                      content: fullResponse,
-                      model: "auto",
-                    }),
-                  });
-                }
-                setLogoStatus("response");
-                setTimeout(() => setLogoStatus("idle"), 2500);
-                return;
-              } else if (data.error) {
-                throw new Error(data.error);
-              }
-            } catch (parseErr) {
-              if (
-                parseErr instanceof Error &&
-                !parseErr.message.includes("JSON")
-              ) {
-                throw parseErr;
-              }
+          try {
+            processLine(line);
+          } catch (parseErr) {
+            if (
+              parseErr instanceof Error &&
+              !parseErr.message.includes("JSON")
+            ) {
+              throw parseErr;
             }
           }
         }
       }
 
-      if (fullResponse) {
-        await fetch("/api/ai/message/create", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chatId: activeChatId,
-            role: "ASSISTANT",
-            content: fullResponse,
-            model: "auto",
-          }),
-        });
-        setLogoStatus("response");
-        setTimeout(() => setLogoStatus("idle"), 2500);
+      // Flush remaining buffered SSE lines
+      const finalChunk = sseBuffer + decoder.decode();
+      for (const line of finalChunk.split("\n")) {
+        try {
+          processLine(line);
+        } catch (parseErr) {
+          if (
+            parseErr instanceof Error &&
+            !parseErr.message.includes("JSON")
+          ) {
+            throw parseErr;
+          }
+        }
       }
+
+      if (!fullResponse.trim()) {
+        throw new Error("No response received. Please try sending again.");
+      }
+
+      await fetch("/api/ai/message/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chatId: activeChatId,
+          role: "ASSISTANT",
+          content: fullResponse,
+          model: "auto",
+        }),
+      });
+
+      if (createdNewChatId) {
+        onChatCreated(createdNewChatId);
+      }
+
+      setLogoStatus("response");
+      setTimeout(() => setLogoStatus("idle"), 2500);
     } catch (error: unknown) {
       if ((error as Error)?.name === "AbortError") {
         toast.info("Generation stopped");

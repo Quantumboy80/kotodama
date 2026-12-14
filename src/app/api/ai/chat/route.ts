@@ -18,7 +18,8 @@ import {
 const rateLimitStore = new Map<string, { count: number; resetTime: number }>();
 
 const RATE_LIMIT_WINDOW = 60 * 1000;
-const RATE_LIMIT_MAX_REQUESTS = 40;
+const RATE_LIMIT_MAX_REQUESTS = 60;
+let roundRobinCounter = 0;
 
 const chatSchema = z.object({
   message: z.string().min(1).max(20000),
@@ -40,7 +41,9 @@ const chatSchema = z.object({
   year: z.string().optional().default("FIRST_YEAR"),
   semester: z.string().optional().default("FIRST_SEMESTER"),
   subject: z.string().optional().default("General"),
-  provider: z.enum(["auto", "gemini", "openai", "deepseek", "custom"]).default("auto"),
+  provider: z
+    .enum(["auto", "gemini", "openai", "deepseek", "custom"])
+    .default("auto"),
   baseUrl: z.string().optional(),
   enableWebSearch: z.boolean().optional().default(true),
   enableNotesRag: z.boolean().optional().default(true),
@@ -62,93 +65,55 @@ const chatSchema = z.object({
     .default([]),
 });
 
-function getClientIP(request: NextRequest): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  const realIP = request.headers.get("x-real-ip");
-  const cfConnectingIP = request.headers.get("cf-connecting-ip");
-
-  if (forwarded) return forwarded.split(",")[0].trim();
-  if (realIP) return realIP;
-  if (cfConnectingIP) return cfConnectingIP;
-  return "unknown";
-}
-
-function checkRateLimit(clientIP: string): {
+function checkRateLimit(rateKey: string): {
   allowed: boolean;
   remaining: number;
 } {
   const now = Date.now();
-  const clientData = rateLimitStore.get(clientIP);
+  if (rateLimitStore.size > 5000) {
+    for (const [k, v] of rateLimitStore.entries()) {
+      if (now > v.resetTime) rateLimitStore.delete(k);
+    }
+  }
 
-  if (!clientData || now > clientData.resetTime) {
-    rateLimitStore.set(clientIP, {
+  const entry = rateLimitStore.get(rateKey);
+  if (!entry || now > entry.resetTime) {
+    rateLimitStore.set(rateKey, {
       count: 1,
       resetTime: now + RATE_LIMIT_WINDOW,
     });
     return { allowed: true, remaining: RATE_LIMIT_MAX_REQUESTS - 1 };
   }
 
-  if (clientData.count >= RATE_LIMIT_MAX_REQUESTS) {
+  if (entry.count >= RATE_LIMIT_MAX_REQUESTS) {
     return { allowed: false, remaining: 0 };
   }
 
-  clientData.count++;
-  rateLimitStore.set(clientIP, clientData);
+  entry.count++;
+  rateLimitStore.set(rateKey, entry);
 
   return {
     allowed: true,
-    remaining: RATE_LIMIT_MAX_REQUESTS - clientData.count,
+    remaining: RATE_LIMIT_MAX_REQUESTS - entry.count,
   };
 }
 
-function resolveProviderAndKey(
-  requestedProvider: string,
-  encryptedClientKey: string | undefined,
-  userId: string,
-): { provider: "gemini" | "openai" | "deepseek" | "custom"; apiKey: string } {
-  const envGemini = process.env.GEMINI_API_KEY?.trim() || "";
-  const envOpenai = process.env.OPENAI_API_KEY?.trim() || "";
-  const envDeepseek = process.env.DEEPSEEK_API_KEY?.trim() || "";
+function splitKeys(raw?: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((k) => k.trim())
+    .filter(Boolean);
+}
 
-  if (requestedProvider === "auto") {
-    if (envGemini) return { provider: "gemini", apiKey: envGemini };
-    if (envOpenai) return { provider: "openai", apiKey: envOpenai };
-    if (envDeepseek) return { provider: "deepseek", apiKey: envDeepseek };
-  } else if (requestedProvider === "gemini" && envGemini) {
-    return { provider: "gemini", apiKey: envGemini };
-  } else if (requestedProvider === "openai" && envOpenai) {
-    return { provider: "openai", apiKey: envOpenai };
-  } else if (requestedProvider === "deepseek" && envDeepseek) {
-    return { provider: "deepseek", apiKey: envDeepseek };
-  }
-
-  // Fallback to any available server key
-  if (envGemini) return { provider: "gemini", apiKey: envGemini };
-  if (envOpenai) return { provider: "openai", apiKey: envOpenai };
-  if (envDeepseek) return { provider: "deepseek", apiKey: envDeepseek };
-
-  // Client encrypted key fallback
-  if (encryptedClientKey) {
-    try {
-      const decrypted = decryptApiKey(encryptedClientKey, userId);
-      if (decrypted) {
-        const p =
-          requestedProvider === "auto"
-            ? "gemini"
-            : (requestedProvider as "gemini" | "openai" | "deepseek" | "custom");
-        return { provider: p, apiKey: decrypted };
-      }
-    } catch {
-      // Ignore decryption errors
-    }
-  }
-
-  return { provider: "gemini", apiKey: "" };
+function rotateKeys(keys: string[]): string[] {
+  if (keys.length <= 1) return keys;
+  const offset = roundRobinCounter++ % keys.length;
+  return [...keys.slice(offset), ...keys.slice(0, offset)];
 }
 
 async function discoverGeminiCandidates(
   apiKey: string,
-  excludeModels: Set<string>,
   preferHighReasoning: boolean,
 ): Promise<string[]> {
   const staticFallbacks = preferHighReasoning
@@ -172,11 +137,9 @@ async function discoverGeminiCandidates(
   try {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
-      { signal: AbortSignal.timeout(5000) },
+      { signal: AbortSignal.timeout(4000) },
     );
-    if (!res.ok) {
-      return staticFallbacks.filter((m) => !excludeModels.has(m));
-    }
+    if (!res.ok) return staticFallbacks;
     const data = await res.json();
     const discovered: string[] = (data?.models || [])
       .filter(
@@ -191,51 +154,30 @@ async function discoverGeminiCandidates(
           !name.includes("embedding") &&
           !name.includes("imagen") &&
           !name.includes("tts") &&
-          !name.includes("audio") &&
-          !excludeModels.has(name),
+          !name.includes("audio"),
       );
 
-    // Prioritize known good models, then sort remaining by version descending
     const merged = Array.from(
       new Set([
-        ...staticFallbacks.filter((m) => discovered.includes(m) && !excludeModels.has(m)),
+        ...staticFallbacks.filter((m) => discovered.includes(m)),
         ...discovered.sort((a, b) => b.localeCompare(a)),
       ]),
     );
-
-    return merged.length > 0
-      ? merged
-      : staticFallbacks.filter((m) => !excludeModels.has(m));
+    return merged.length > 0 ? merged : staticFallbacks;
   } catch {
-    return staticFallbacks.filter((m) => !excludeModels.has(m));
+    return staticFallbacks;
   }
+}
+
+interface ProviderAttempt {
+  provider: "gemini" | "openai" | "deepseek" | "custom";
+  model: string;
+  apiKey: string;
+  baseUrl?: string;
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const clientIP = getClientIP(request);
-    const rateLimit = checkRateLimit(clientIP);
-
-    if (!rateLimit.allowed) {
-      return NextResponse.json(
-        {
-          error: "Too many requests. Please try again later.",
-          retryAfter: RATE_LIMIT_WINDOW / 1000,
-        },
-        {
-          status: 429,
-          headers: {
-            "X-RateLimit-Limit": RATE_LIMIT_MAX_REQUESTS.toString(),
-            "X-RateLimit-Remaining": rateLimit.remaining.toString(),
-            "X-RateLimit-Reset": (Date.now() + RATE_LIMIT_WINDOW).toString(),
-          },
-        },
-      );
-    }
-
-    const body = await request.json();
-    const validatedData = chatSchema.parse(body);
-
     const userId = await getUserId();
     if (!userId) {
       return NextResponse.json(
@@ -244,13 +186,45 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { provider, apiKey: actualApiKey } = resolveProviderAndKey(
-      validatedData.provider,
-      validatedData.apiKey,
-      userId,
-    );
+    const rateLimit = checkRateLimit(`user:${userId}`);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: "Too many requests. Please wait a moment and try again.",
+          retryAfter: RATE_LIMIT_WINDOW / 1000,
+        },
+        {
+          status: 429,
+          headers: {
+            "X-RateLimit-Limit": RATE_LIMIT_MAX_REQUESTS.toString(),
+            "X-RateLimit-Remaining": rateLimit.remaining.toString(),
+          },
+        },
+      );
+    }
 
-    if (!actualApiKey) {
+    const body = await request.json();
+    const validatedData = chatSchema.parse(body);
+
+    const geminiKeys = rotateKeys(splitKeys(process.env.GEMINI_API_KEY));
+    const openaiKeys = rotateKeys(splitKeys(process.env.OPENAI_API_KEY));
+    const deepseekKeys = rotateKeys(splitKeys(process.env.DEEPSEEK_API_KEY));
+
+    let decryptedClientKey = "";
+    if (validatedData.apiKey) {
+      try {
+        decryptedClientKey = decryptApiKey(validatedData.apiKey, userId);
+      } catch {
+        // Ignore decryption failure
+      }
+    }
+
+    if (
+      geminiKeys.length === 0 &&
+      openaiKeys.length === 0 &&
+      deepseekKeys.length === 0 &&
+      !decryptedClientKey
+    ) {
       return NextResponse.json(
         {
           error:
@@ -275,20 +249,25 @@ export async function POST(request: NextRequest) {
       (validatedData.enableWebSearch || validatedData.mode === "deep-research") &&
       shouldTriggerWebSearch(userMessage);
 
-    const [dbHistory, memoryContext, webResults, fetchedPages] = await Promise.all([
-      validatedData.chatId
-        ? loadChatHistoryFromDb(validatedData.chatId, userId, 30)
-        : Promise.resolve([]),
-      validatedData.enableNotesRag
-        ? retrievePlatformKnowledge(userId, userMessage, validatedData.chatId)
-        : Promise.resolve(null),
-      runWebSearch ? searchWeb(userMessage, webResultLimit) : Promise.resolve([]),
-      explicitUrls.length > 0
-        ? Promise.all(explicitUrls.map((u) => fetchUrlContent(u, 3500))).then((pages) =>
-            pages.filter((p): p is NonNullable<typeof p> => Boolean(p)),
-          )
-        : Promise.resolve([]),
-    ]);
+    const [dbHistory, memoryContext, webResults, fetchedPages] =
+      await Promise.all([
+        validatedData.chatId
+          ? loadChatHistoryFromDb(validatedData.chatId, userId, 30)
+          : Promise.resolve([]),
+        validatedData.enableNotesRag
+          ? retrievePlatformKnowledge(userId, userMessage, validatedData.chatId)
+          : Promise.resolve(null),
+        runWebSearch
+          ? searchWeb(userMessage, webResultLimit)
+          : Promise.resolve([]),
+        explicitUrls.length > 0
+          ? Promise.all(
+              explicitUrls.map((u) => fetchUrlContent(u, 3500)),
+            ).then((pages) =>
+              pages.filter((p): p is NonNullable<typeof p> => Boolean(p)),
+            )
+          : Promise.resolve([]),
+      ]);
 
     let conversationHistory =
       dbHistory.length > 0 ? dbHistory : validatedData.history;
@@ -310,13 +289,71 @@ export async function POST(request: NextRequest) {
     });
 
     const preferHighReasoning =
-      validatedData.mode === "thinking" || validatedData.mode === "deep-research";
+      validatedData.mode === "thinking" ||
+      validatedData.mode === "deep-research";
 
-    let response: Response;
+    // Build ordered failover queue across all configured providers & models
+    const attempts: ProviderAttempt[] = [];
 
-    if (provider === "gemini") {
+    if (validatedData.provider === "custom" && decryptedClientKey) {
+      attempts.push({
+        provider: "custom",
+        model: validatedData.model || "gpt-4o-mini",
+        apiKey: decryptedClientKey,
+        baseUrl: validatedData.baseUrl,
+      });
+    }
+
+    for (const gKey of geminiKeys) {
+      const primary = preferHighReasoning
+        ? "gemini-3.5-flash"
+        : "gemini-3.5-flash-lite";
+      attempts.push({ provider: "gemini", model: primary, apiKey: gKey });
+      attempts.push({
+        provider: "gemini",
+        model: preferHighReasoning
+          ? "gemini-3.5-flash-lite"
+          : "gemini-3.5-flash",
+        apiKey: gKey,
+      });
+      attempts.push({
+        provider: "gemini",
+        model: "gemini-flash-latest",
+        apiKey: gKey,
+      });
+    }
+
+    for (const oKey of openaiKeys) {
+      attempts.push({
+        provider: "openai",
+        model: preferHighReasoning ? "o3-mini" : "gpt-4o-mini",
+        apiKey: oKey,
+      });
+      attempts.push({
+        provider: "openai",
+        model: "gpt-4o",
+        apiKey: oKey,
+      });
+    }
+
+    for (const dKey of deepseekKeys) {
+      attempts.push({
+        provider: "deepseek",
+        model: preferHighReasoning ? "deepseek-reasoner" : "deepseek-chat",
+        apiKey: dKey,
+      });
+    }
+
+    if (attempts.length === 0 && decryptedClientKey) {
+      attempts.push({
+        provider: "gemini",
+        model: "gemini-3.5-flash-lite",
+        apiKey: decryptedClientKey,
+      });
+    }
+
+    const buildGeminiBody = (includeYoutubeFileData: boolean) => {
       const userParts: any[] = [{ text: fullUserPrompt }];
-
       for (const att of validatedData.attachments) {
         userParts.push({
           inlineData: {
@@ -325,107 +362,27 @@ export async function POST(request: NextRequest) {
           },
         });
       }
-
-      if (youtubeUrls.length > 0) {
-        userParts.push({
-          fileData: {
-            fileUri: youtubeUrls[0],
-          },
-        });
+      if (includeYoutubeFileData && youtubeUrls.length > 0) {
+        userParts.push({ fileData: { fileUri: youtubeUrls[0] } });
       }
-
-      const buildGeminiBody = (parts: any[]) => ({
-        systemInstruction: {
-          parts: [{ text: systemPrompt }],
-        },
+      return {
+        systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [
           ...conversationHistory.map((msg) => ({
             role: msg.role,
             parts: msg.parts.map((part) => ({ text: part.text })),
           })),
-          {
-            role: "user",
-            parts,
-          },
+          { role: "user", parts: userParts },
         ],
         generationConfig: {
           maxOutputTokens: 8192,
           temperature: validatedData.mode === "thinking" ? 0.5 : 0.7,
           topP: 0.9,
         },
-      });
+      };
+    };
 
-      const geminiRequestBody = buildGeminiBody(userParts);
-
-      const initialModel = preferHighReasoning
-        ? "gemini-3.5-flash"
-        : "gemini-3.5-flash-lite";
-      const triedModels = new Set<string>([initialModel]);
-
-      response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${initialModel}:streamGenerateContent?alt=sse&key=${actualApiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(geminiRequestBody),
-        },
-      );
-
-      if (response.status === 404 || response.status === 400) {
-        const candidates = await discoverGeminiCandidates(
-          actualApiKey,
-          triedModels,
-          preferHighReasoning,
-        );
-
-        for (const candidate of candidates.slice(0, 4)) {
-          if (triedModels.has(candidate)) continue;
-          triedModels.add(candidate);
-
-          const retryRes = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${candidate}:streamGenerateContent?alt=sse&key=${actualApiKey}`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(geminiRequestBody),
-            },
-          );
-
-          response = retryRes;
-          if (retryRes.ok || (retryRes.status !== 404 && retryRes.status !== 400)) {
-            break;
-          }
-        }
-      }
-
-      // If YouTube fileData caused a 400, retry without fileData using fetched webpage/web context
-      if (response.status === 400 && youtubeUrls.length > 0) {
-        const partsWithoutFileData = userParts.filter((p) => !p.fileData);
-        const lastTried = Array.from(triedModels).pop() || initialModel;
-        response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${lastTried}:streamGenerateContent?alt=sse&key=${actualApiKey}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(buildGeminiBody(partsWithoutFileData)),
-          },
-        );
-      }
-    } else {
-      let apiUrl = "https://api.openai.com/v1/chat/completions";
-      let defaultModel = preferHighReasoning ? "o3-mini" : "gpt-4o-mini";
-
-      if (provider === "deepseek") {
-        apiUrl = "https://api.deepseek.com/chat/completions";
-        defaultModel = preferHighReasoning ? "deepseek-reasoner" : "deepseek-chat";
-      } else if (provider === "custom") {
-        const base = validatedData.baseUrl || "https://api.openai.com/v1";
-        apiUrl = base.endsWith("/chat/completions")
-          ? base
-          : `${base.replace(/\/$/, "")}/chat/completions`;
-        defaultModel = validatedData.model || "gpt-4o-mini";
-      }
-
+    const buildOpenAIBody = (model: string) => {
       const imageAttachments = validatedData.attachments.filter((a) =>
         a.mimeType.startsWith("image/"),
       );
@@ -440,73 +397,141 @@ export async function POST(request: NextRequest) {
             ]
           : fullUserPrompt;
 
-      const openaiMessages = [
-        { role: "system", content: systemPrompt },
-        ...conversationHistory.map((msg) => ({
-          role: msg.role === "model" ? "assistant" : "user",
-          content: msg.parts.map((p) => p.text).join(""),
-        })),
-        { role: "user", content: userMessageContent },
-      ];
+      return {
+        model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          ...conversationHistory.map((msg) => ({
+            role: msg.role === "model" ? "assistant" : "user",
+            content: msg.parts.map((p) => p.text).join(""),
+          })),
+          { role: "user", content: userMessageContent },
+        ],
+        temperature: 0.7,
+        max_tokens: 8192,
+        stream: true,
+      };
+    };
 
-      response = await fetch(apiUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${actualApiKey}`,
-        },
-        body: JSON.stringify({
-          model: defaultModel,
-          messages: openaiMessages,
-          temperature: 0.7,
-          max_tokens: 8192,
-          stream: true,
-        }),
-      });
+    let activeResponse: Response | null = null;
+    let activeProvider: ProviderAttempt["provider"] = "gemini";
+    let lastErrorStatus = 500;
+    let lastErrorDetails: any = null;
+    const triedGeminiModels = new Set<string>();
+    let discoveredGemini = false;
+
+    const executeAttempt = async (
+      attempt: ProviderAttempt,
+      includeYtFileData = true,
+    ): Promise<Response | null> => {
+      try {
+        if (attempt.provider === "gemini") {
+          triedGeminiModels.add(`${attempt.apiKey.slice(-6)}:${attempt.model}`);
+          return await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${attempt.model}:streamGenerateContent?alt=sse&key=${attempt.apiKey}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(buildGeminiBody(includeYtFileData)),
+              signal: AbortSignal.timeout(25000),
+            },
+          );
+        }
+
+        let apiUrl = "https://api.openai.com/v1/chat/completions";
+        if (attempt.provider === "deepseek") {
+          apiUrl = "https://api.deepseek.com/chat/completions";
+        } else if (attempt.provider === "custom") {
+          const base = attempt.baseUrl || "https://api.openai.com/v1";
+          apiUrl = base.endsWith("/chat/completions")
+            ? base
+            : `${base.replace(/\/$/, "")}/chat/completions`;
+        }
+
+        return await fetch(apiUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${attempt.apiKey}`,
+          },
+          body: JSON.stringify(buildOpenAIBody(attempt.model)),
+          signal: AbortSignal.timeout(25000),
+        });
+      } catch (err) {
+        console.warn(
+          `Attempt failed (${attempt.provider}/${attempt.model}):`,
+          err,
+        );
+        return null;
+      }
+    };
+
+    for (let i = 0; i < attempts.length; i++) {
+      const attempt = attempts[i];
+      let res = await executeAttempt(attempt, true);
+
+      // Retry without YouTube fileData if 400
+      if (res && res.status === 400 && attempt.provider === "gemini" && youtubeUrls.length > 0) {
+        res = await executeAttempt(attempt, false);
+      }
+
+      if (res && res.ok && res.body) {
+        activeResponse = res;
+        activeProvider = attempt.provider;
+        break;
+      }
+
+      if (res) {
+        lastErrorStatus = res.status;
+        const errText = await res.text().catch(() => "");
+        try {
+          lastErrorDetails = JSON.parse(errText);
+        } catch {
+          lastErrorDetails = { error: { message: errText } };
+        }
+
+        // If Gemini 404/400, dynamically discover other working Gemini models once
+        if (
+          attempt.provider === "gemini" &&
+          (res.status === 404 || res.status === 400) &&
+          !discoveredGemini
+        ) {
+          discoveredGemini = true;
+          const discovered = await discoverGeminiCandidates(
+            attempt.apiKey,
+            preferHighReasoning,
+          );
+          const extra = discovered
+            .filter(
+              (m) => !triedGeminiModels.has(`${attempt.apiKey.slice(-6)}:${m}`),
+            )
+            .slice(0, 3)
+            .map((m) => ({
+              provider: "gemini" as const,
+              model: m,
+              apiKey: attempt.apiKey,
+            }));
+          attempts.splice(i + 1, 0, ...extra);
+        }
+
+        // Stop failover only on invalid auth (401/403) if no other providers exist
+        if ((res.status === 401 || res.status === 403) && i === attempts.length - 1) {
+          break;
+        }
+      }
     }
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error("AI API error:", response.status, errorText);
-
-      let errorDetails;
-      try {
-        errorDetails = JSON.parse(errorText);
-      } catch {
-        errorDetails = { error: { message: errorText } };
-      }
-
-      if (response.status === 401 || response.status === 403) {
-        return NextResponse.json(
-          {
-            error: "Authentication failed. Please check your API key permissions.",
-            details: errorDetails,
-          },
-          { status: response.status },
-        );
-      }
-
-      if (response.status === 429) {
-        return NextResponse.json(
-          {
-            error: "Rate limit reached. Please wait a moment and try again.",
-            details: errorDetails,
-            retryable: true,
-          },
-          { status: 429 },
-        );
-      }
-
-      const upstreamMsg = errorDetails?.error?.message;
+    if (!activeResponse || !activeResponse.body) {
+      const upstreamMsg = lastErrorDetails?.error?.message;
       return NextResponse.json(
         {
           error: upstreamMsg
-            ? `AI service error (${response.status}): ${upstreamMsg}`
-            : `AI service error (${response.status}). Please try again.`,
-          details: errorDetails,
-          retryable: response.status >= 500,
+            ? `AI service error (${lastErrorStatus}): ${upstreamMsg}`
+            : `All AI models are currently busy (${lastErrorStatus}). Please try again.`,
+          details: lastErrorDetails,
+          retryable: true,
         },
-        { status: response.status },
+        { status: lastErrorStatus === 401 || lastErrorStatus === 403 ? lastErrorStatus : 503 },
       );
     }
 
@@ -527,9 +552,20 @@ export async function POST(request: NextRequest) {
     };
 
     const encoder = new TextEncoder();
+    const upstreamBody = activeResponse.body;
 
     const stream = new ReadableStream({
       async start(controller) {
+        let emittedAnyText = false;
+        let streamClosed = false;
+
+        const safeClose = () => {
+          if (!streamClosed) {
+            streamClosed = true;
+            controller.close();
+          }
+        };
+
         try {
           if (
             sourcesSummary.notes.length > 0 ||
@@ -537,27 +573,43 @@ export async function POST(request: NextRequest) {
             sourcesSummary.pages.length > 0
           ) {
             controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify({ sources: sourcesSummary })}\n\n`),
+              encoder.encode(
+                `data: ${JSON.stringify({ sources: sourcesSummary })}\n\n`,
+              ),
             );
           }
 
           const parser = createParser({
             onEvent: (event) => {
+              if (streamClosed) return;
               try {
                 if (event.data === "[DONE]") {
-                  controller.enqueue(encoder.encode('data: {"done": true}\n\n'));
-                  controller.close();
+                  if (!emittedAnyText) {
+                    controller.enqueue(
+                      encoder.encode(
+                        `data: ${JSON.stringify({
+                          error:
+                            "Model returned an empty response. Please try again.",
+                          retryable: true,
+                        })}\n\n`,
+                      ),
+                    );
+                  } else {
+                    controller.enqueue(encoder.encode('data: {"done": true}\n\n'));
+                  }
+                  safeClose();
                   return;
                 }
 
                 const data = JSON.parse(event.data);
                 let text = "";
-                if (provider === "gemini") {
+                if (activeProvider === "gemini") {
                   text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
                 } else {
                   text = data?.choices?.[0]?.delta?.content || "";
                 }
                 if (text) {
+                  emittedAnyText = true;
                   controller.enqueue(
                     encoder.encode(`data: ${JSON.stringify({ text })}\n\n`),
                   );
@@ -568,11 +620,7 @@ export async function POST(request: NextRequest) {
             },
           });
 
-          if (!response.body) {
-            throw new Error("No response body");
-          }
-
-          const reader = response.body.getReader();
+          const reader = upstreamBody.getReader();
           const decoder = new TextDecoder();
 
           while (true) {
@@ -581,18 +629,41 @@ export async function POST(request: NextRequest) {
             parser.feed(decoder.decode(value, { stream: true }));
           }
 
-          controller.enqueue(encoder.encode('data: {"done": true}\n\n'));
-          controller.close();
+          // Flush trailing decoder bytes
+          const trailing = decoder.decode();
+          if (trailing) parser.feed(trailing);
+
+          if (!streamClosed) {
+            if (!emittedAnyText) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    error:
+                      "No response was generated. Please try asking again.",
+                    retryable: true,
+                  })}\n\n`,
+                ),
+              );
+            } else {
+              controller.enqueue(encoder.encode('data: {"done": true}\n\n'));
+            }
+            safeClose();
+          }
         } catch (error) {
           console.error("Streaming error:", error);
-          const errorMessage =
-            error instanceof Error ? error.message : "Stream error occurred";
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({ error: errorMessage, retryable: true })}\n\n`,
-            ),
-          );
-          controller.close();
+          if (!streamClosed) {
+            const errorMessage =
+              error instanceof Error ? error.message : "Stream error occurred";
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  error: errorMessage,
+                  retryable: true,
+                })}\n\n`,
+              ),
+            );
+            safeClose();
+          }
         }
       },
     });
