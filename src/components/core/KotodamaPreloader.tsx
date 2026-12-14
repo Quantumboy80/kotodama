@@ -16,22 +16,12 @@ const PARTICLES = [
 ];
 
 export default function KotodamaPreloader() {
-  const [show, setShow] = useState(false);
+  const [show, setShow] = useState(true);
   const [progress, setProgress] = useState(0);
 
   useEffect(() => {
-    try {
-      const seen = sessionStorage.getItem("kotodama_preloader_seen");
-      if (seen) return;
-      sessionStorage.setItem("kotodama_preloader_seen", "1");
-    } catch {
-      // Ignore storage errors
-    }
-
-    setShow(true);
-
     const start = performance.now();
-    const duration = 1850;
+    const duration = 1750;
     let rafId = 0;
 
     const tick = (now: number) => {
@@ -56,9 +46,9 @@ export default function KotodamaPreloader() {
           key="kotodama-preloader"
           initial={{ y: 0 }}
           exit={{ y: "-100%" }}
-          transition={{ duration: 0.9, ease: [0.785, 0.135, 0.15, 0.86] }}
+          transition={{ duration: 0.85, ease: [0.785, 0.135, 0.15, 0.86] }}
           onClick={() => setShow(false)}
-          className="fixed inset-0 z-[100] flex cursor-pointer flex-col items-center justify-center overflow-hidden bg-zinc-950 text-white select-none"
+          className="fixed inset-0 z-[9999] flex cursor-pointer flex-col items-center justify-center overflow-hidden bg-zinc-950 text-white select-none"
         >
           {/* Floating kinetic particles */}
           <div className="pointer-events-none relative flex items-center justify-center">
