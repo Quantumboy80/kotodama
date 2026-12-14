@@ -2,18 +2,8 @@
 
 import React, { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import Logo from "./Logo";
 
-const GRID_CELLS = Array.from({ length: 9 }, (_, i) => i);
-
-const PARTICLES = [
-  { id: 0, x: -110, y: -70, delay: 0.1, size: 5 },
-  { id: 1, x: 120, y: -85, delay: 0.25, size: 4 },
-  { id: 2, x: -135, y: 55, delay: 0.35, size: 6 },
-  { id: 3, x: 105, y: 75, delay: 0.15, size: 5 },
-  { id: 4, x: -45, y: -115, delay: 0.4, size: 4 },
-  { id: 5, x: 55, y: 110, delay: 0.2, size: 5 },
-];
+const TOTAL_BLOCKS = 10;
 
 export default function KotodamaPreloader() {
   const [show, setShow] = useState(true);
@@ -21,7 +11,7 @@ export default function KotodamaPreloader() {
 
   useEffect(() => {
     const start = performance.now();
-    const duration = 1750;
+    const duration = 2000;
     let rafId = 0;
 
     const tick = (now: number) => {
@@ -31,13 +21,15 @@ export default function KotodamaPreloader() {
       if (elapsed < duration) {
         rafId = requestAnimationFrame(tick);
       } else {
-        setTimeout(() => setShow(false), 180);
+        setTimeout(() => setShow(false), 450);
       }
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
   }, []);
+
+  const filledBlocks = Math.floor((progress / 100) * TOTAL_BLOCKS);
 
   return (
     <AnimatePresence mode="popLayout">
@@ -46,96 +38,130 @@ export default function KotodamaPreloader() {
           key="kotodama-preloader"
           initial={{ y: 0 }}
           exit={{ y: "-100%" }}
-          transition={{ duration: 0.85, ease: [0.785, 0.135, 0.15, 0.86] }}
+          transition={{ duration: 0.9, ease: [0.785, 0.135, 0.15, 0.86] }}
           onClick={() => setShow(false)}
-          className="fixed inset-0 z-[9999] flex cursor-pointer flex-col items-center justify-center overflow-hidden bg-zinc-950 text-white select-none"
+          className="fixed inset-0 z-[9999] flex cursor-pointer items-center justify-center overflow-hidden bg-[#f2f2f2] text-zinc-800 select-none dark:bg-zinc-950 dark:text-zinc-100"
         >
-          {/* Floating kinetic particles */}
-          <div className="pointer-events-none relative flex items-center justify-center">
-            {PARTICLES.map((p) => (
-              <motion.span
-                key={p.id}
-                initial={{ opacity: 0, x: 0, y: 0, scale: 0.4 }}
-                animate={{
-                  opacity: [0, 0.85, 0],
-                  x: [0, p.x * 0.7, p.x],
-                  y: [0, p.y * 0.7, p.y],
-                  scale: [0.4, 1.1, 0.2],
-                }}
-                transition={{
-                  duration: 1.8,
-                  delay: p.delay,
-                  repeat: Infinity,
-                  ease: "easeOut",
-                }}
-                style={{ width: p.size, height: p.size }}
-                className="absolute rounded-full bg-white/80"
-              />
-            ))}
+          {/* Floating Bottom-Left Tilted Card */}
+          <motion.div
+            initial={{ opacity: 0, x: -60, y: 60, rotate: -14 }}
+            animate={
+              progress >= 45
+                ? { opacity: 1, x: 0, y: 0, rotate: -10 }
+                : { opacity: 0, x: -60, y: 60, rotate: -14 }
+            }
+            transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
+            className="pointer-events-none absolute -bottom-6 left-4 hidden w-56 rounded-2xl border border-black/5 bg-white p-5 font-mono text-xs leading-relaxed tracking-wide text-zinc-700 shadow-sm sm:block md:left-10 dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-300"
+          >
+            <div className="mb-2 flex justify-end gap-1">
+              <span className="h-2 w-2 rounded-full bg-zinc-200 dark:bg-zinc-700" />
+            </div>
+            <p className="font-semibold uppercase">
+              Notes, Flashcards,
+              <br />
+              Quizzes &amp; AI.
+            </p>
+            <p className="mt-3 text-[11px] text-zinc-400 uppercase">
+              Kotodama Study
+              <br />
+              Platform
+            </p>
+          </motion.div>
 
-            {/* Skiper15-inspired 3x3 Kinetic Box Grid + Companion */}
-            <div className="relative flex flex-col items-center gap-6">
-              <div className="relative flex items-center justify-center">
-                <div className="grid grid-cols-3 gap-2">
-                  {GRID_CELLS.map((idx) => (
-                    <motion.div
-                      key={idx}
-                      initial={{ scale: 0.5, opacity: 0.2 }}
-                      animate={{
-                        scale: [0.6, 1, 0.6],
-                        opacity: [0.25, 0.95, 0.25],
-                        borderRadius: ["4px", "10px", "4px"],
-                      }}
-                      transition={{
-                        duration: 1.2,
-                        delay: (idx % 3) * 0.1 + Math.floor(idx / 3) * 0.1,
-                        repeat: Infinity,
-                        ease: "easeInOut",
-                      }}
-                      className="h-5 w-5 border border-white/40 bg-white/15"
-                    />
-                  ))}
-                </div>
+          {/* Floating Top-Right Tilted Card */}
+          <motion.div
+            initial={{ opacity: 0, x: 60, y: -60, rotate: 16 }}
+            animate={
+              progress >= 65
+                ? { opacity: 1, x: 0, y: 0, rotate: 11 }
+                : { opacity: 0, x: 60, y: -60, rotate: 16 }
+            }
+            transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
+            className="pointer-events-none absolute top-10 -right-4 hidden w-52 rounded-2xl border border-black/5 bg-white p-5 font-mono text-xs leading-relaxed tracking-wide text-zinc-700 shadow-sm sm:block md:right-8 dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-300"
+          >
+            <p className="font-semibold uppercase">
+              With ♥ for
+              <br />
+              Students,
+              <br />
+              Everywhere
+            </p>
+          </motion.div>
 
-                <motion.div
-                  initial={{ scale: 0.8, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  transition={{ duration: 0.5, ease: "easeOut" }}
-                  className="absolute -top-10 -right-10"
-                >
-                  <Logo className="size-12" status="thinking" />
-                </motion.div>
-              </div>
+          {/* Floating Bottom-Right Info Card */}
+          <motion.div
+            initial={{ opacity: 0, y: 50 }}
+            animate={
+              progress >= 30
+                ? { opacity: 1, y: 0 }
+                : { opacity: 0, y: 50 }
+            }
+            transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
+            className="pointer-events-none absolute right-4 -bottom-4 hidden w-72 rounded-2xl border border-black/5 bg-white p-5 font-mono text-[11px] leading-relaxed text-zinc-500 shadow-sm md:right-10 md:block dark:border-white/10 dark:bg-zinc-900 dark:text-zinc-400"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold tracking-wider text-zinc-700 uppercase dark:text-zinc-200">
+                Kotodama
+              </span>
+              <span className="h-2.5 w-2.5 rounded-full bg-zinc-200 dark:bg-zinc-700" />
+            </div>
+            <p>
+              Organize personal &amp; community study notes, explore AI-powered
+              explanations, and prepare smarter for every exam.
+            </p>
+          </motion.div>
 
-              {/* Brand & Progress Counter */}
-              <div className="flex flex-col items-center gap-2 text-center">
-                <motion.h1
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.5, delay: 0.1 }}
-                  className="font-excon text-2xl font-black tracking-[0.22em] text-white uppercase sm:text-3xl"
-                >
-                  Kotodama
-                </motion.h1>
-
-                <div className="flex items-center gap-3">
-                  <div className="h-[2px] w-32 overflow-hidden rounded-full bg-white/15">
-                    <motion.div
-                      className="h-full bg-white"
-                      style={{ width: `${progress}%` }}
-                    />
-                  </div>
-                  <span className="w-9 text-right font-mono text-xs text-white/70">
-                    {progress}%
-                  </span>
-                </div>
+          {/* Center LOADER Card (Exact Skiper15 Style) */}
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            transition={{ duration: 0.35, ease: "easeOut" }}
+            className="relative z-10 w-[320px] rounded-2xl border border-black/5 bg-white px-6 py-5 shadow-sm sm:w-[390px] dark:border-white/10 dark:bg-zinc-900"
+          >
+            {/* Header */}
+            <div className="mb-6 flex items-center justify-between">
+              <span className="font-mono text-xs font-medium tracking-wider text-zinc-700 uppercase dark:text-zinc-300">
+                Loader
+              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full bg-zinc-200 dark:bg-zinc-700" />
+                <span className="h-2.5 w-2.5 rounded-full bg-zinc-200 dark:bg-zinc-700" />
               </div>
             </div>
-          </div>
 
-          <span className="absolute bottom-6 font-mono text-[11px] tracking-widest text-white/35 uppercase">
-            Click anywhere to skip
-          </span>
+            {/* 10 Segmented Progress Blocks */}
+            <div className="grid grid-cols-10 gap-1.5">
+              {Array.from({ length: TOTAL_BLOCKS }).map((_, idx) => {
+                const isFilled = idx < filledBlocks;
+                const isLeading = idx === filledBlocks && progress < 100;
+                return (
+                  <motion.div
+                    key={idx}
+                    initial={false}
+                    animate={{
+                      scale: isFilled ? 1 : isLeading ? 0.96 : 0.92,
+                      opacity: isFilled ? 1 : isLeading ? 0.7 : 0.35,
+                    }}
+                    transition={{ duration: 0.15 }}
+                    className={`aspect-square rounded-[5px] transition-colors duration-150 ${
+                      isFilled
+                        ? "bg-zinc-700 dark:bg-zinc-200"
+                        : isLeading
+                          ? "bg-zinc-400 dark:bg-zinc-500"
+                          : "bg-zinc-200 dark:bg-zinc-800"
+                    }`}
+                  />
+                );
+              })}
+            </div>
+
+            {/* Percentage Footer */}
+            <div className="mt-5 flex justify-end">
+              <span className="font-mono text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                {progress}%
+              </span>
+            </div>
+          </motion.div>
         </motion.div>
       )}
     </AnimatePresence>
