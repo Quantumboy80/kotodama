@@ -22,10 +22,6 @@ const navItems = [
     label: "Communities",
     href: "/notes/communities",
   },
-  {
-    label: "Connectors",
-    href: "/connectors",
-  },
 ];
 
 export default async function MainNav() {

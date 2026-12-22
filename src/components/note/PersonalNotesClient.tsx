@@ -31,8 +31,11 @@ import {
   Users, 
   Lock, 
   Calendar, 
-  FileText 
+  FileText,
+  Plug
 } from "lucide-react";
+import ConnectorsManager from "@/components/connectors/ConnectorsManager";
+import type { WorkspaceConnector } from "@/lib/ai/connectors";
 
 interface Note {
   _id: string;
@@ -101,7 +104,23 @@ export function PersonalNotesClient({
   const [semester, setSemester] = useState<string>("FIRST_SEMESTER");
   const [pdfUrl, setPdfUrl] = useState<string>("");
   const [uploadProgress, setUploadProgress] = useState<number>(0);
-  const [pdfInputMode, setPdfInputMode] = useState<"upload" | "link">("upload");
+  const [pdfInputMode, setPdfInputMode] = useState<"upload" | "link" | "apps">("upload");
+  const [pluginsModalOpen, setPluginsModalOpen] = useState(false);
+  const [connectedApps, setConnectedApps] = useState<WorkspaceConnector[]>([]);
+
+  const loadConnectedApps = () => {
+    try {
+      const raw = localStorage.getItem(`kotodama_connectors_${userId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setConnectedApps(parsed.filter((c) => c.enabled));
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const { startUpload, isUploading } = useUploadThing("pdfUploader", {
     onUploadProgress: (p) => {
@@ -125,6 +144,7 @@ export function PersonalNotesClient({
   });
 
   const openCreateDialog = () => {
+    loadConnectedApps();
     setEditingNote(null);
     setTitle("");
     setSyllabus("");
@@ -141,6 +161,7 @@ export function PersonalNotesClient({
   };
 
   const openEditDialog = (note: Note) => {
+    loadConnectedApps();
     setEditingNote(note);
     setTitle(note.title);
     setSyllabus(note.syllabus || "");
@@ -300,17 +321,28 @@ export function PersonalNotesClient({
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="font-excon text-xl font-bold text-black dark:text-white">
           My Notes ({notes.length})
         </h2>
-        <Button
-          onClick={openCreateDialog}
-          className="neuro-button flex items-center gap-2 border-2 border-black bg-emerald-500 text-white font-bold py-2 px-4 shadow-[4px_4px_0px_0px_#000] hover:translate-x-1 hover:translate-y-1 hover:shadow-[2px_2px_0px_0px_#000] transition-all"
-        >
-          <PlusCircle className="h-5 w-5" />
-          Create Note
-        </Button>
+        <div className="flex items-center gap-2.5">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setPluginsModalOpen(true)}
+            className="flex items-center gap-2 border-2 border-black bg-white text-black font-bold py-2 px-4 shadow-[4px_4px_0px_0px_#000] hover:translate-x-0.5 hover:translate-y-0.5 dark:border-white/20 dark:bg-zinc-900 dark:text-white"
+          >
+            <Plug className="h-4 w-4 text-emerald-500" />
+            Plugins &amp; Apps
+          </Button>
+          <Button
+            onClick={openCreateDialog}
+            className="neuro-button flex items-center gap-2 border-2 border-black bg-emerald-500 text-white font-bold py-2 px-4 shadow-[4px_4px_0px_0px_#000] hover:translate-x-1 hover:translate-y-1 hover:shadow-[2px_2px_0px_0px_#000] transition-all"
+          >
+            <PlusCircle className="h-5 w-5" />
+            Create Note
+          </Button>
+        </div>
       </div>
 
       {notes.length === 0 ? (
@@ -545,10 +577,10 @@ export function PersonalNotesClient({
               )}
             </div>
 
-            {/* PDF Upload / Link Input */}
+            {/* PDF Upload / Link / Connected Apps Input */}
             <div className="grid gap-2 border-2 border-black rounded-xl p-4 dark:border-white/20">
-              <Label className="font-black text-xs uppercase tracking-wide">Attach Resource (PDF, YouTube Video, or Drive Link - Optional)</Label>
-              <div className="flex gap-2">
+              <Label className="font-black text-xs uppercase tracking-wide">Attach or Embed Resource (PDF, YouTube, Website, or Connected App - Optional)</Label>
+              <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
                   onClick={() => setPdfInputMode("upload")}
@@ -569,7 +601,21 @@ export function PersonalNotesClient({
                       : "bg-white text-black hover:bg-zinc-100 dark:bg-zinc-900 dark:text-white"
                   }`}
                 >
-                  Paste URL
+                  Embed Website / URL
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => {
+                    loadConnectedApps();
+                    setPdfInputMode("apps");
+                  }}
+                  className={`text-xs font-bold py-1 px-3 border border-black rounded-md transition-all flex items-center gap-1 ${
+                    pdfInputMode === "apps"
+                      ? "bg-black text-white dark:bg-white dark:text-black"
+                      : "bg-white text-black hover:bg-zinc-100 dark:bg-zinc-900 dark:text-white"
+                  }`}
+                >
+                  <Plug className="h-3 w-3" /> Connected Apps
                 </Button>
               </div>
 
@@ -604,15 +650,73 @@ export function PersonalNotesClient({
                     </div>
                   )}
                 </div>
-              ) : (
+              ) : pdfInputMode === "link" ? (
                 <div className="space-y-2 mt-2">
                   <Input
                     type="url"
-                    placeholder="Paste YouTube video or PDF link (e.g. https://youtube.com/watch?v=... or https://drive.google.com/...)"
+                    placeholder="Paste any website, YouTube, Drive, or PDF link to embed inside your note..."
                     value={pdfUrl}
                     onChange={(e) => setPdfUrl(e.target.value)}
                     className="border-2 border-black focus:ring-0 rounded-md font-bold dark:border-white/20"
                   />
+                </div>
+              ) : (
+                <div className="space-y-2 mt-2">
+                  {connectedApps.length === 0 ? (
+                    <div className="flex items-center justify-between rounded-lg border border-black/15 bg-zinc-50 p-3 text-xs dark:border-white/15 dark:bg-zinc-900">
+                      <span className="font-medium text-muted-foreground">
+                        No apps connected yet (Google Docs, Notion, GitHub, etc.)
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          setIsDialogOpen(false);
+                          setPluginsModalOpen(true);
+                        }}
+                        className="h-7 bg-emerald-500 text-white text-xs font-bold"
+                      >
+                        Connect Apps
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {connectedApps.map((app) => {
+                        const targetUrl =
+                          app.config.url ||
+                          (app.type === "github" && app.config.repoOrUser
+                            ? `https://github.com/${app.config.repoOrUser}`
+                            : app.config.mcpUrl || "");
+                        return (
+                          <button
+                            key={app.id}
+                            type="button"
+                            onClick={() => {
+                              if (targetUrl) {
+                                setPdfUrl(targetUrl);
+                                toast.success(`Attached ${app.name}`);
+                              } else {
+                                toast.info(
+                                  `${app.name} is connected! Mention it in AI Chat or paste a specific page URL.`,
+                                );
+                              }
+                            }}
+                            className="flex w-full items-center justify-between rounded-lg border border-black/15 bg-white px-3 py-2 text-left text-xs transition-colors hover:bg-zinc-100 dark:border-white/15 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+                          >
+                            <span className="font-bold">
+                              {app.name}{" "}
+                              <span className="text-muted-foreground uppercase font-normal">
+                                ({app.type})
+                              </span>
+                            </span>
+                            <span className="text-emerald-600 font-bold">
+                              {targetUrl ? "Embed" : "Active"}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -663,6 +767,24 @@ export function PersonalNotesClient({
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* PLUGINS & CONNECTED APPS DIALOG */}
+      <Dialog open={pluginsModalOpen} onOpenChange={(open) => {
+        setPluginsModalOpen(open);
+        if (!open) loadConnectedApps();
+      }}>
+        <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto border-2 border-black bg-white text-black p-6 shadow-[8px_8px_0px_0px_#000] dark:border-white/20 dark:bg-zinc-950 dark:text-white">
+          <DialogHeader>
+            <DialogTitle className="font-excon text-2xl font-black">
+              Plugins &amp; Connected Workspaces
+            </DialogTitle>
+            <DialogDescription>
+              Connect Google Docs, Notion, GitHub, MCP servers, or external sites to import and embed directly into your notes and AI chat.
+            </DialogDescription>
+          </DialogHeader>
+          <ConnectorsManager userId={userId} />
         </DialogContent>
       </Dialog>
     </div>

@@ -136,18 +136,18 @@ export default function AttachedResource({ url }: AttachedResourceProps) {
     );
   }
 
-  // Generic external link (websites that block iframe embedding)
+  // External website embed (Notion-style live embed + Open in New Tab)
   return (
-    <div className="mb-8 p-5 border-2 border-black bg-amber-50 rounded-xl shadow-[4px_4px_0px_0px_#000] dark:bg-amber-950/20 dark:border-white/20">
-      <div className="flex items-center justify-between flex-wrap gap-3 font-satoshi">
+    <div className="mb-8 p-5 border-2 border-black bg-zinc-50 rounded-xl shadow-[4px_4px_0px_0px_#000] dark:bg-zinc-900/60 dark:border-white/20">
+      <div className="flex items-center justify-between flex-wrap gap-3 mb-4 font-satoshi">
         <div className="flex items-center gap-3 min-w-0 flex-1">
-          <div className="bg-amber-500 text-black p-2 rounded-lg border border-black shadow-[2px_2px_0px_0px_#000] shrink-0">
+          <div className="bg-black text-white p-2 rounded-lg border border-black shadow-[2px_2px_0px_0px_#000] dark:bg-white dark:text-black shrink-0">
             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9" />
             </svg>
           </div>
           <div className="min-w-0 flex-1">
-            <h4 className="font-bold text-black dark:text-white">Attached External Resource</h4>
+            <h4 className="font-bold text-black dark:text-white">Embedded External Resource</h4>
             <p className="text-xs text-black/60 dark:text-white/60 font-bold truncate">
               {url}
             </p>
@@ -158,6 +158,16 @@ export default function AttachedResource({ url }: AttachedResourceProps) {
             Open Resource in New Tab
           </button>
         </a>
+      </div>
+      <div className="w-full h-[600px] border-2 border-black rounded-lg overflow-hidden bg-white shadow-[4px_4px_0px_0px_#000] dark:border-white/10">
+        <iframe
+          src={url}
+          className="w-full h-full"
+          title="Embedded External Resource"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+          allowFullScreen
+          sandbox="allow-same-origin allow-scripts allow-popups allow-forms allow-presentation"
+        />
       </div>
     </div>
   );

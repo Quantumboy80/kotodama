@@ -8,8 +8,9 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { format, formatDistanceToNow, isToday, isYesterday } from "date-fns";
 import { ChatCircleIcon, SidebarIcon, XIcon } from "@phosphor-icons/react";
-import { Search } from "lucide-react";
+import { Search, Plug, ArrowLeft } from "lucide-react";
 import ChatWindow from "./ChatWindow";
+import ConnectorsManager from "@/components/connectors/ConnectorsManager";
 import { University, Degree, Year, Semester } from "@prisma/client";
 import { cn } from "@/lib/utils";
 
@@ -173,6 +174,7 @@ export default function AIChatInterface({
     useState<AcademicContext | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showPlugins, setShowPlugins] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<
@@ -238,6 +240,7 @@ export default function AIChatInterface({
   };
 
   const handleSelectChat = (chatId: string) => {
+    setShowPlugins(false);
     setSelectedChat(chatId);
 
     // Find the chat and set its academic context
@@ -254,6 +257,7 @@ export default function AIChatInterface({
   };
 
   const handleNewChatClick = () => {
+    setShowPlugins(false);
     setSelectedChat(null);
     setAcademicContext(null);
   };
@@ -281,6 +285,19 @@ export default function AIChatInterface({
                 <Button
                   variant="outline"
                   size="sm"
+                  onClick={() => setShowPlugins((v) => !v)}
+                  title="Plugins & Connectors"
+                  className={`h-8 rounded-md border-2 border-black px-2 text-xs font-bold shadow-[2px_2px_0px_0px_#000] dark:border-white/20 dark:shadow-[2px_2px_0px_0px_#757373] ${
+                    showPlugins
+                      ? "bg-black text-white dark:bg-white dark:text-black"
+                      : "bg-white text-black dark:bg-zinc-900 dark:text-white"
+                  }`}
+                >
+                  <Plug className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
                   onClick={() => setSearchOpen(true)}
                   title="Search chats (Ctrl+K)"
                   className="h-8 w-8 rounded-md border-2 border-black p-0 text-black shadow-[2px_2px_0px_0px_#000] dark:border-white/20 dark:text-white dark:shadow-[2px_2px_0px_0px_#757373]"
@@ -299,28 +316,46 @@ export default function AIChatInterface({
             </div>
           </div>
 
-          {/* Mobile Chat Window */}
+          {/* Mobile Chat Window or Plugins */}
           <div className="flex-1 overflow-hidden">
-            <ChatWindow
-              chatId={selectedChat}
-              academicContext={
-                academicContext || {
-                  university: University.MEDICAPS,
-                  degree: Degree.BTECH_CSE,
-                  year: Year.FIRST_YEAR,
-                  semester: Semester.FIRST_SEMESTER,
-                  subject: "",
+            {showPlugins ? (
+              <div className="h-full overflow-y-auto p-4">
+                <div className="mb-4 flex items-center justify-between">
+                  <h2 className="font-excon text-xl font-black">Plugins &amp; Connectors</h2>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setShowPlugins(false)}
+                    className="gap-1.5 border-2 border-black font-bold"
+                  >
+                    <ArrowLeft className="h-4 w-4" /> Back to Chat
+                  </Button>
+                </div>
+                <ConnectorsManager userId={userId} />
+              </div>
+            ) : (
+              <ChatWindow
+                chatId={selectedChat}
+                academicContext={
+                  academicContext || {
+                    university: University.MEDICAPS,
+                    degree: Degree.BTECH_CSE,
+                    year: Year.FIRST_YEAR,
+                    semester: Semester.FIRST_SEMESTER,
+                    subject: "",
+                  }
                 }
-              }
-              userId={userId}
-              userProfile={userProfile}
-              isOnboarded={isOnboarded}
-              onChatCreated={(chatId: string) => {
-                setSelectedChat(chatId);
-                router.refresh();
-              }}
-              onAcademicContextChange={handleStartNewChat}
-            />
+                userId={userId}
+                userProfile={userProfile}
+                isOnboarded={isOnboarded}
+                onChatCreated={(chatId: string) => {
+                  setSelectedChat(chatId);
+                  router.refresh();
+                }}
+                onAcademicContextChange={handleStartNewChat}
+                onOpenPlugins={() => setShowPlugins(true)}
+              />
+            )}
           </div>
 
           {/* Mobile Sidebar Overlay */}
@@ -396,26 +431,44 @@ export default function AIChatInterface({
 
               {/* Full screen chat */}
               <div className="flex-1 overflow-hidden">
-                <ChatWindow
-                  chatId={selectedChat}
-                  academicContext={
-                    academicContext || {
-                      university: University.MEDICAPS,
-                      degree: Degree.BTECH_CSE,
-                      year: Year.FIRST_YEAR,
-                      semester: Semester.FIRST_SEMESTER,
-                      subject: "",
+                {showPlugins ? (
+                  <div className="mx-auto h-full max-w-5xl overflow-y-auto p-6">
+                    <div className="mb-6 flex items-center justify-between">
+                      <h2 className="font-excon text-2xl font-black">Plugins &amp; Connectors</h2>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setShowPlugins(false)}
+                        className="gap-1.5 border-2 border-black font-bold"
+                      >
+                        <ArrowLeft className="h-4 w-4" /> Back to Chat
+                      </Button>
+                    </div>
+                    <ConnectorsManager userId={userId} />
+                  </div>
+                ) : (
+                  <ChatWindow
+                    chatId={selectedChat}
+                    academicContext={
+                      academicContext || {
+                        university: University.MEDICAPS,
+                        degree: Degree.BTECH_CSE,
+                        year: Year.FIRST_YEAR,
+                        semester: Semester.FIRST_SEMESTER,
+                        subject: "",
+                      }
                     }
-                  }
-                  userId={userId}
-                  userProfile={userProfile}
-                  isOnboarded={isOnboarded}
-                  onChatCreated={(chatId: string) => {
-                    setSelectedChat(chatId);
-                    router.refresh();
-                  }}
-                  onAcademicContextChange={handleStartNewChat}
-                />
+                    userId={userId}
+                    userProfile={userProfile}
+                    isOnboarded={isOnboarded}
+                    onChatCreated={(chatId: string) => {
+                      setSelectedChat(chatId);
+                      router.refresh();
+                    }}
+                    onAcademicContextChange={handleStartNewChat}
+                    onOpenPlugins={() => setShowPlugins(true)}
+                  />
+                )}
               </div>
             </div>
           </div>
@@ -457,6 +510,18 @@ export default function AIChatInterface({
                       </Button>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowPlugins((v) => !v)}
+                    className={`mt-2.5 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-bold transition-colors ${
+                      showPlugins
+                        ? "bg-black text-white dark:bg-white dark:text-black"
+                        : "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800/80"
+                    }`}
+                  >
+                    <Plug className="h-4 w-4" />
+                    <span>Plugins &amp; Connectors</span>
+                  </button>
                 </div>
 
                 <ChatSidebar
@@ -470,26 +535,44 @@ export default function AIChatInterface({
             {/* Desktop Main Content */}
             <div className="min-w-0 flex-1">
               <div className="flex h-full flex-col">
-                <ChatWindow
-                  chatId={selectedChat}
-                  academicContext={
-                    academicContext || {
-                      university: University.MEDICAPS,
-                      degree: Degree.BTECH_CSE,
-                      year: Year.FIRST_YEAR,
-                      semester: Semester.FIRST_SEMESTER,
-                      subject: "",
+                {showPlugins ? (
+                  <div className="mx-auto h-full w-full max-w-5xl overflow-y-auto p-6">
+                    <div className="mb-6 flex items-center justify-between">
+                      <h2 className="font-excon text-2xl font-black">Plugins &amp; Connectors</h2>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setShowPlugins(false)}
+                        className="gap-1.5 border-2 border-black font-bold"
+                      >
+                        <ArrowLeft className="h-4 w-4" /> Back to Chat
+                      </Button>
+                    </div>
+                    <ConnectorsManager userId={userId} />
+                  </div>
+                ) : (
+                  <ChatWindow
+                    chatId={selectedChat}
+                    academicContext={
+                      academicContext || {
+                        university: University.MEDICAPS,
+                        degree: Degree.BTECH_CSE,
+                        year: Year.FIRST_YEAR,
+                        semester: Semester.FIRST_SEMESTER,
+                        subject: "",
+                      }
                     }
-                  }
-                  userId={userId}
-                  userProfile={userProfile}
-                  isOnboarded={isOnboarded}
-                  onChatCreated={(chatId: string) => {
-                    setSelectedChat(chatId);
-                    router.refresh();
-                  }}
-                  onAcademicContextChange={handleStartNewChat}
-                />
+                    userId={userId}
+                    userProfile={userProfile}
+                    isOnboarded={isOnboarded}
+                    onChatCreated={(chatId: string) => {
+                      setSelectedChat(chatId);
+                      router.refresh();
+                    }}
+                    onAcademicContextChange={handleStartNewChat}
+                    onOpenPlugins={() => setShowPlugins(true)}
+                  />
+                )}
               </div>
             </div>
           </div>

@@ -21,7 +21,6 @@ import {
   XIcon,
 } from "@phosphor-icons/react";
 import { ListTree, Plug } from "lucide-react";
-import { Link } from "next-view-transitions";
 import type { WorkspaceConnector } from "@/lib/ai/connectors";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -84,6 +83,7 @@ interface ChatWindowProps {
   isOnboarded?: boolean;
   onChatCreated: (chatId: string) => void;
   onAcademicContextChange?: (context: AcademicContext) => void;
+  onOpenPlugins?: () => void;
 }
 
 const MODE_LABELS: Record<AIMode, string> = {
@@ -99,6 +99,7 @@ export default function ChatWindow({
   academicContext,
   userId,
   onChatCreated,
+  onOpenPlugins,
 }: ChatWindowProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -772,16 +773,19 @@ export default function ChatWindow({
 
           <div className="my-1 border-t border-black/10 dark:border-white/10" />
 
-          <Link
-            href="/connectors"
-            onClick={() => setPlusMenuOpen(false)}
+          <button
+            type="button"
+            onClick={() => {
+              setPlusMenuOpen(false);
+              onOpenPlugins?.();
+            }}
             className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
           >
             <div className="flex items-center gap-3">
               <Plug className="h-4 w-4 shrink-0 text-emerald-500" />
               <div>
                 <div className="font-semibold text-black dark:text-white">
-                  Connectors &amp; MCP
+                  Plugins &amp; Connectors
                 </div>
                 <div className="text-xs text-muted-foreground">
                   GitHub, Notion, Drive &amp; MCP servers
@@ -793,7 +797,7 @@ export default function ChatWindow({
                 {activeConnectors.length}
               </span>
             )}
-          </Link>
+          </button>
         </div>
       )}
 
@@ -883,14 +887,15 @@ export default function ChatWindow({
               </span>
             )}
             {activeConnectors.length > 0 && (
-              <Link
-                href="/connectors"
+              <button
+                type="button"
+                onClick={() => onOpenPlugins?.()}
                 className="hidden items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/25 sm:inline-flex dark:text-emerald-300"
                 title="Manage connected apps & MCP"
               >
                 <Plug className="h-3 w-3" /> {activeConnectors.length} App
                 {activeConnectors.length > 1 ? "s" : ""}
-              </Link>
+              </button>
             )}
           </div>
 
