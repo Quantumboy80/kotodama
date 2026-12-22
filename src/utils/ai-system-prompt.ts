@@ -1,5 +1,6 @@
 import type { MemoryGraphContext } from "@/lib/ai/memory-rag";
 import type { FetchedPage, WebSearchResult } from "@/lib/ai/web-search";
+import type { ConnectorResult } from "@/lib/ai/connectors";
 
 export type AIMode =
   | "instant"
@@ -12,6 +13,7 @@ export interface UnifiedSystemPromptParams {
   memoryContext?: MemoryGraphContext | null;
   webResults?: WebSearchResult[];
   fetchedPages?: FetchedPage[];
+  connectorResults?: ConnectorResult[];
   subjectHint?: string;
   mode?: AIMode;
 }
@@ -35,6 +37,7 @@ export async function generateSystemPrompt(
     memoryContext,
     webResults = [],
     fetchedPages = [],
+    connectorResults = [],
     subjectHint,
     mode = "instant",
   } = params;
@@ -105,6 +108,18 @@ ${MODE_INSTRUCTIONS[mode]}
       .map((p, i) => `[P${i + 1}] Title: ${p.title}\nURL: ${p.url}\nPage Content:\n${p.content}`)
       .join("\n\n---\n\n");
     sections.push(`\n## FETCHED WEBPAGE CONTENT\n<fetched_pages>\n${pagesXml}\n</fetched_pages>`);
+  }
+
+  if (connectorResults.length > 0) {
+    const connXml = connectorResults
+      .map(
+        (c, i) =>
+          `[C${i + 1}] App: ${c.connectorName} (${c.type.toUpperCase()})\nTitle: ${c.title}${c.url ? `\nURL: ${c.url}` : ""}\nData:\n${c.content}`,
+      )
+      .join("\n\n---\n\n");
+    sections.push(
+      `\n## CONNECTED PERSONAL WORKSPACES & MCP TOOLS\n<connected_workspaces>\n${connXml}\n</connected_workspaces>`,
+    );
   }
 
   return sections.join("\n");

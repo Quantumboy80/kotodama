@@ -34,13 +34,20 @@ export function DeviceManagement({ devices, userId }: DeviceManagementProps) {
     try {
       if (!userId) return;
 
-      const response = await fetch(`/api/user/devices/list?userId=${userId}`);
+      const response = await fetch(`/api/user/devices/list?userId=${userId}`, {
+        cache: "no-store",
+      });
       if (response.ok) {
         const data = await response.json();
-        setCanRemove(data.canRemove || false);
+        if (Array.isArray(data.devices)) {
+          setDeviceList(data.devices);
+        }
+        setCanRemove(data.canRemove ?? true);
         if (!data.canRemove && data.timeUntilNext) {
           const hours = Math.ceil(data.timeUntilNext / (1000 * 60 * 60));
           setTimeUntilNextRemoval(`${hours} hours`);
+        } else {
+          setTimeUntilNextRemoval("");
         }
       }
     } catch (error) {
@@ -50,13 +57,14 @@ export function DeviceManagement({ devices, userId }: DeviceManagementProps) {
 
   useEffect(() => {
     fetchRemovalStatus();
+    const interval = setInterval(fetchRemovalStatus, 8000);
+    return () => clearInterval(interval);
   }, [fetchRemovalStatus]);
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
     try {
-      // Trigger page refresh to get latest device data
-      window.location.reload();
+      await fetchRemovalStatus();
     } catch (error) {
       await telegramLogger("Failed to refresh devices:", error);
     } finally {
@@ -325,12 +333,15 @@ export function DeviceManagement({ devices, userId }: DeviceManagementProps) {
     <Card className="border-2 border-black bg-white shadow-[4px_4px_0px_0px_#000] dark:border-white/20 dark:bg-zinc-900 dark:shadow-[4px_4px_0px_0px_#757373]">
       <CardHeader>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <CardTitle className="font-excon flex items-center gap-2 text-2xl font-black text-black dark:text-white">
+          <CardTitle className="font-excon flex flex-wrap items-center gap-2 text-2xl font-black text-black dark:text-white">
             <DeviceTabletIcon
               weight="duotone"
               className="h-6 w-6 text-black dark:text-white"
             />
             Device Management
+            <Badge className="ml-1 border border-black bg-emerald-500 text-xs font-bold text-white">
+              ● Live ({deviceList.length}/{APP_CONFIG.MAX_DEVICES_PER_USER})
+            </Badge>
           </CardTitle>
           <Button
             variant="outline"
@@ -472,24 +483,15 @@ export function DeviceManagement({ devices, userId }: DeviceManagementProps) {
         <div className="mt-6 rounded-md border-2 border-black bg-white p-4 shadow-[2px_2px_0px_0px_#000] dark:border-white/20 dark:bg-zinc-800 dark:shadow-[2px_2px_0px_0px_#757373]">
           <h4 className="font-excon mb-2 flex items-center gap-2 font-black text-black dark:text-white">
             <WarningIcon className="h-4 w-4" />
-            DEVICE REMOVAL POLICY
+            REAL-TIME DEVICE ACCESS ({deviceList.length} / {APP_CONFIG.MAX_DEVICES_PER_USER} USED)
           </h4>
           <p className="font-satoshi mb-3 font-bold text-black dark:text-white">
-            You can remove one device every 24 hours for security reasons.
-            Removing a device will prevent it from accessing your account.
+            Up to {APP_CONFIG.MAX_DEVICES_PER_USER} devices can stay logged in to your account at a time. Removing a device immediately logs your account out from that device, requiring re-login.
           </p>
-          {!canRemove && timeUntilNextRemoval && (
-            <div className="mb-3 rounded-lg border-2 border-yellow-400 bg-yellow-100 p-3 shadow-[2px_2px_0px_0px_#facc15] dark:border-yellow-600 dark:bg-yellow-900/30 dark:shadow-[2px_2px_0px_0px_#a16207]">
-              <p className="font-satoshi flex items-center gap-2 text-sm font-bold text-yellow-800 dark:text-yellow-200">
-                <ClockIcon className="h-4 w-4" /> You can remove another device
-                in {timeUntilNextRemoval}
-              </p>
-            </div>
-          )}
           {deviceList.length <= 1 && (
             <div className="mb-3 rounded-lg border-2 border-blue-400 bg-blue-100 p-3 shadow-[2px_2px_0px_0px_#3b82f6] dark:border-blue-600 dark:bg-blue-900/30 dark:shadow-[2px_2px_0px_0px_#1e40af]">
               <p className="font-satoshi text-sm font-bold text-blue-800 dark:text-blue-200">
-                You need at least one device to access your account
+                You need at least one active device for your current session.
               </p>
             </div>
           )}

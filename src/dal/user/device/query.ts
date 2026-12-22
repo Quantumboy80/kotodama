@@ -761,19 +761,6 @@ export async function removeUserDevice(
   remainingDevices?: number;
 }> {
   try {
-    // Check if user can remove a device
-    const canRemove = await canUserRemoveDevice(userId);
-    if (!canRemove) {
-      const timeUntilNext = await getTimeUntilNextRemoval(userId);
-      const hoursRemaining = timeUntilNext
-        ? Math.ceil(timeUntilNext / (1000 * 60 * 60))
-        : 0;
-      return {
-        success: false,
-        error: `You can only remove one device per 24 hours. Try again in ${hoursRemaining} hours.`,
-      };
-    }
-
     // Verify the device belongs to the user
     const device = await prisma.deviceFingerprint.findFirst({
       where: {
@@ -814,6 +801,22 @@ export async function removeUserDevice(
         lastRemovedAt: new Date(),
       },
     });
+
+    // Revoke Better Auth sessions matching this device's userAgent so that device is logged out immediately
+    try {
+      const fp = device.fingerprint as Record<string, unknown> | null;
+      const ua = typeof fp?.userAgent === "string" ? fp.userAgent : null;
+      if (ua) {
+        await prisma.session.deleteMany({
+          where: {
+            userId,
+            userAgent: ua,
+          },
+        });
+      }
+    } catch (sessionErr) {
+      console.warn("Failed to revoke device session:", sessionErr);
+    }
 
     // Revalidate cache
     revalidateTag("user-devices");
@@ -896,6 +899,22 @@ export async function adminRemoveUserDevice(
         lastRemovedAt: new Date(),
       },
     });
+
+    // Revoke Better Auth sessions matching this device's userAgent so that device is logged out immediately
+    try {
+      const fp = device.fingerprint as Record<string, unknown> | null;
+      const ua = typeof fp?.userAgent === "string" ? fp.userAgent : null;
+      if (ua) {
+        await prisma.session.deleteMany({
+          where: {
+            userId,
+            userAgent: ua,
+          },
+        });
+      }
+    } catch (sessionErr) {
+      console.warn("Failed to revoke device session:", sessionErr);
+    }
 
     // Revalidate caches used by user devices and admin users table
     revalidateTag("user-devices");

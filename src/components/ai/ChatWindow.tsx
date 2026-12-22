@@ -20,7 +20,9 @@ import {
   CompassIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { ListTree } from "lucide-react";
+import { ListTree, Plug } from "lucide-react";
+import { Link } from "next-view-transitions";
+import type { WorkspaceConnector } from "@/lib/ai/connectors";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MessageList } from "@/components/ui/message-list";
@@ -57,6 +59,7 @@ interface RetrievedSources {
   notes: Array<{ title: string; scope: string; slug: string }>;
   web: Array<{ title: string; url: string }>;
   pages: Array<{ title: string; url: string }>;
+  connectors?: Array<{ title: string; type: string; url?: string }>;
 }
 
 interface AttachedFile {
@@ -110,9 +113,25 @@ export default function ChatWindow({
   const [isListening, setIsListening] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
+  const [activeConnectors, setActiveConnectors] = useState<WorkspaceConnector[]>([]);
   const [latestSources, setLatestSources] = useState<RetrievedSources | null>(
     null,
   );
+
+  // Load enabled workspace connectors & MCP servers for this user
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(`kotodama_connectors_${userId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setActiveConnectors(parsed.filter((c) => c.enabled));
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [userId]);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -431,6 +450,7 @@ export default function ChatWindow({
             mode: activeMode,
             attachmentContext: textAttachmentContext || undefined,
             attachments: binaryAttachments,
+            connectors: activeConnectors,
           }),
         });
 
@@ -749,6 +769,31 @@ export default function ChatWindow({
               </div>
             </div>
           </button>
+
+          <div className="my-1 border-t border-black/10 dark:border-white/10" />
+
+          <Link
+            href="/connectors"
+            onClick={() => setPlusMenuOpen(false)}
+            className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <div className="flex items-center gap-3">
+              <Plug className="h-4 w-4 shrink-0 text-emerald-500" />
+              <div>
+                <div className="font-semibold text-black dark:text-white">
+                  Connectors &amp; MCP
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  GitHub, Notion, Drive &amp; MCP servers
+                </div>
+              </div>
+            </div>
+            {activeConnectors.length > 0 && (
+              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                {activeConnectors.length}
+              </span>
+            )}
+          </Link>
         </div>
       )}
 
@@ -836,6 +881,16 @@ export default function ChatWindow({
               <span className="hidden items-center gap-1 rounded-full bg-zinc-200/70 px-2.5 py-1 text-[11px] font-medium text-zinc-700 sm:inline-flex dark:bg-zinc-800 dark:text-zinc-300">
                 <NotebookIcon className="h-3 w-3" /> Notes
               </span>
+            )}
+            {activeConnectors.length > 0 && (
+              <Link
+                href="/connectors"
+                className="hidden items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/25 sm:inline-flex dark:text-emerald-300"
+                title="Manage connected apps & MCP"
+              >
+                <Plug className="h-3 w-3" /> {activeConnectors.length} App
+                {activeConnectors.length > 1 ? "s" : ""}
+              </Link>
             )}
           </div>
 
@@ -1023,11 +1078,21 @@ export default function ChatWindow({
               {latestSources &&
                 (latestSources.notes.length > 0 ||
                   latestSources.web.length > 0 ||
-                  latestSources.pages.length > 0) && (
+                  latestSources.pages.length > 0 ||
+                  (latestSources.connectors?.length || 0) > 0) && (
                   <div className="mt-4 flex flex-wrap items-center gap-1.5 px-1">
                     <span className="flex items-center gap-1 text-xs font-semibold text-muted-foreground">
                       <SparkleIcon className="h-3.5 w-3.5" /> Sources:
                     </span>
+                    {latestSources.connectors?.map((c, idx) => (
+                      <Badge
+                        key={`conn-${idx}`}
+                        variant="secondary"
+                        className="border border-emerald-500/30 bg-emerald-500/10 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+                      >
+                        {c.title}
+                      </Badge>
+                    ))}
                     {latestSources.notes.map((n, idx) => (
                       <Badge
                         key={`note-${idx}`}

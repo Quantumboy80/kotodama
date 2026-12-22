@@ -1,5 +1,5 @@
 export const APP_CONFIG = {
-  MAX_DEVICES_PER_USER: parseInt(process.env.MAX_DEVICES_PER_USER || "2", 10),
+  MAX_DEVICES_PER_USER: parseInt(process.env.MAX_DEVICES_PER_USER || "5", 10),
 } as const;
 
 export const DEVICE_CONFIG = {

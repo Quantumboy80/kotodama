@@ -14,6 +14,10 @@ import {
   searchWeb,
   shouldTriggerWebSearch,
 } from "@/lib/ai/web-search";
+import {
+  queryConnectedWorkspaces,
+  type WorkspaceConnector,
+} from "@/lib/ai/connectors";
 
 const rateLimitStore = new Map<string, { count: number; resetTime: number }>();
 
@@ -61,6 +65,24 @@ const chatSchema = z.object({
       }),
     )
     .max(4)
+    .optional()
+    .default([]),
+  connectors: z
+    .array(
+      z.object({
+        id: z.string(),
+        type: z.enum(["github", "notion", "gdrive", "mcp", "web"]),
+        name: z.string(),
+        enabled: z.boolean(),
+        config: z.object({
+          repoOrUser: z.string().optional(),
+          token: z.string().optional(),
+          url: z.string().optional(),
+          mcpUrl: z.string().optional(),
+        }),
+      }),
+    )
+    .max(8)
     .optional()
     .default([]),
 });
@@ -249,7 +271,7 @@ export async function POST(request: NextRequest) {
       (validatedData.enableWebSearch || validatedData.mode === "deep-research") &&
       shouldTriggerWebSearch(userMessage);
 
-    const [dbHistory, memoryContext, webResults, fetchedPages] =
+    const [dbHistory, memoryContext, webResults, fetchedPages, connectorResults] =
       await Promise.all([
         validatedData.chatId
           ? loadChatHistoryFromDb(validatedData.chatId, userId, 30)
@@ -265,6 +287,12 @@ export async function POST(request: NextRequest) {
               explicitUrls.map((u) => fetchUrlContent(u, 3500)),
             ).then((pages) =>
               pages.filter((p): p is NonNullable<typeof p> => Boolean(p)),
+            )
+          : Promise.resolve([]),
+        validatedData.connectors.length > 0
+          ? queryConnectedWorkspaces(
+              validatedData.connectors as WorkspaceConnector[],
+              userMessage,
             )
           : Promise.resolve([]),
       ]);
@@ -284,6 +312,7 @@ export async function POST(request: NextRequest) {
       memoryContext,
       webResults,
       fetchedPages,
+      connectorResults,
       subjectHint: validatedData.subject,
       mode: validatedData.mode,
     });
@@ -549,6 +578,11 @@ export async function POST(request: NextRequest) {
         title: p.title,
         url: p.url,
       })),
+      connectors: connectorResults.map((c) => ({
+        title: c.title,
+        type: c.type,
+        url: c.url,
+      })),
     };
 
     const encoder = new TextEncoder();
@@ -570,7 +604,8 @@ export async function POST(request: NextRequest) {
           if (
             sourcesSummary.notes.length > 0 ||
             sourcesSummary.web.length > 0 ||
-            sourcesSummary.pages.length > 0
+            sourcesSummary.pages.length > 0 ||
+            sourcesSummary.connectors.length > 0
           ) {
             controller.enqueue(
               encoder.encode(

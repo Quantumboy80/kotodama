@@ -268,7 +268,7 @@ function AuthErrorContent() {
             "We couldn't verify your device. This could be due to device limits or security restrictions.",
           icon: <ShieldWarningIcon className="h-16 w-16" />,
           suggestions: [
-            "You may have reached the maximum number of devices (2) for your account",
+            "You may have reached the maximum number of devices (5) for your account",
             "Try signing in from a previously registered device",
             "Contact support if you need to register a new device",
             "Clear your browser data and try again",

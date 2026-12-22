@@ -509,10 +509,54 @@ export function DeviceFingerprint(): null {
     // Start with a delay to allow session to be established
     const timer = setTimeout(() => {
       initializeDeviceRegistration();
-    }, 3000); // Increased initial delay
+    }, 3000);
+
+    // Real-time heartbeat: verify this device hasn't been remotely removed
+    const heartbeat = setInterval(async () => {
+      try {
+        if (document.visibilityState !== "visible") return;
+        const { data: session } = await authClient.getSession();
+        if (!session?.user?.id) return;
+
+        const res = await fetch(
+          `/api/user/devices/list?userId=${session.user.id}`,
+          { cache: "no-store" },
+        );
+        if (res.status === 401 || res.status === 403) {
+          localStorage.removeItem(
+            `device-registration-${session.user.id}-registered`,
+          );
+          await signOut();
+          window.location.href = "/sign-in";
+          return;
+        }
+        if (res.ok) {
+          const data = await res.json();
+          const devices = data.devices || [];
+          const ua = navigator.userAgent;
+          const plat = navigator.platform;
+          const stillActive = devices.some(
+            (d: any) =>
+              d.isActive &&
+              (d.fingerprint?.userAgent === ua ||
+                d.fingerprint?.platform === plat),
+          );
+          if (devices.length > 0 && !stillActive && getPersistedState(session.user.id, "registered")) {
+            localStorage.removeItem(
+              `device-registration-${session.user.id}-registered`,
+            );
+            await signOut();
+            window.location.href = "/sign-in";
+          }
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    }, 20000);
 
     return () => {
       clearTimeout(timer);
+      clearInterval(heartbeat);
     };
   }, [isRegistering]);
 
