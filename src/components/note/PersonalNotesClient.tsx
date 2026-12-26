@@ -775,15 +775,8 @@ export function PersonalNotesClient({
         setPluginsModalOpen(open);
         if (!open) loadConnectedApps();
       }}>
-        <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto border-2 border-black bg-white text-black p-6 shadow-[8px_8px_0px_0px_#000] dark:border-white/20 dark:bg-zinc-950 dark:text-white">
-          <DialogHeader>
-            <DialogTitle className="font-excon text-2xl font-black">
-              Plugins &amp; Connected Workspaces
-            </DialogTitle>
-            <DialogDescription>
-              Connect Google Docs, Notion, GitHub, MCP servers, or external sites to import and embed directly into your notes and AI chat.
-            </DialogDescription>
-          </DialogHeader>
+        <DialogContent className="w-[95vw] sm:max-w-3xl max-h-[85vh] overflow-y-auto overflow-x-hidden rounded-2xl border border-black/15 bg-white text-black p-6 shadow-2xl dark:border-white/15 dark:bg-zinc-950 dark:text-white">
+          <DialogTitle className="sr-only">Plugins and Connected Apps</DialogTitle>
           <ConnectorsManager userId={userId} />
         </DialogContent>
       </Dialog>
